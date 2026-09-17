@@ -1,0 +1,15 @@
+*.log
+*.tmp
+*.temp
+.env
+.venv/
+venv/
+node_modules/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+target/
