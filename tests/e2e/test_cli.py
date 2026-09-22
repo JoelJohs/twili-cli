@@ -1,0 +1,154 @@
+from unittest.mock import patch
+
+from typer.testing import CliRunner
+
+from twili.cli import app
+from twili.core.privileged import PrivilegedCommand
+
+runner = CliRunner()
+
+
+@patch("twili.cli.parse_manifest")
+@patch("twili.cli.install_packages")
+@patch("twili.cli.apply_dotfiles")
+@patch("twili.cli.apply_services")
+@patch("twili.cli.Path.exists", return_value=True)
+def test_install_command_no_privileged_needed(
+    mock_exists, mock_services, mock_dotfiles, mock_install, mock_parse
+):
+    mock_install.return_value = []
+    result = runner.invoke(app, ["install"])
+    assert result.exit_code == 0
+    mock_parse.assert_called_once()
+    mock_install.assert_called_once()
+    mock_dotfiles.assert_called_once()
+    mock_services.assert_called_once()
+
+
+@patch("twili.cli.parse_manifest")
+@patch("twili.cli.install_packages")
+@patch("twili.cli.execute_confirmed")
+@patch("twili.cli.Confirm.ask", return_value=True)
+@patch("twili.cli.apply_dotfiles")
+@patch("twili.cli.apply_services")
+@patch("twili.cli.Path.exists", return_value=True)
+def test_install_command_privileged_confirmed_success(
+    mock_exists,
+    mock_services,
+    mock_dotfiles,
+    mock_confirm,
+    mock_execute,
+    mock_install,
+    mock_parse,
+):
+    priv_cmd = PrivilegedCommand(
+        cmd=["sudo", "pacman", "-S", "test"],
+        reason="test install",
+        verify=lambda: True,
+    )
+    mock_install.return_value = [priv_cmd]
+    mock_execute.return_value = (True, "Installed successfully")
+
+    result = runner.invoke(app, ["install"])
+    assert result.exit_code == 0
+    mock_confirm.assert_called_once()
+    mock_execute.assert_called_once_with(priv_cmd)
+    mock_dotfiles.assert_called_once()
+    mock_services.assert_called_once()
+
+
+@patch("twili.cli.parse_manifest")
+@patch("twili.cli.install_packages")
+@patch("twili.cli.execute_confirmed")
+@patch("twili.cli.Confirm.ask", return_value=False)
+@patch("twili.cli.Path.exists", return_value=True)
+def test_install_command_privileged_declined(
+    mock_exists, mock_confirm, mock_execute, mock_install, mock_parse
+):
+    priv_cmd = PrivilegedCommand(
+        cmd=["sudo", "pacman", "-S", "test"],
+        reason="test install",
+        verify=lambda: True,
+    )
+    mock_install.return_value = [priv_cmd]
+
+    result = runner.invoke(app, ["install"])
+    assert result.exit_code != 0
+    mock_confirm.assert_called_once()
+    mock_execute.assert_not_called()
+
+
+@patch("twili.cli.parse_manifest")
+@patch("twili.cli.install_packages")
+@patch("twili.cli.execute_confirmed")
+@patch("twili.cli.Confirm.ask", return_value=True)
+@patch("twili.cli.Path.exists", return_value=True)
+def test_install_command_privileged_execution_failed(
+    mock_exists, mock_confirm, mock_execute, mock_install, mock_parse
+):
+    priv_cmd = PrivilegedCommand(
+        cmd=["sudo", "pacman", "-S", "test"],
+        reason="test install",
+        verify=lambda: True,
+    )
+    mock_install.return_value = [priv_cmd]
+    mock_execute.return_value = (False, "Verification failed")
+
+    result = runner.invoke(app, ["install"])
+    assert result.exit_code != 0
+    mock_confirm.assert_called_once()
+    mock_execute.assert_called_once_with(priv_cmd)
+
+
+@patch("twili.cli.create_snapshot")
+@patch("twili.cli.execute_confirmed")
+@patch("twili.cli.Confirm.ask", return_value=True)
+def test_update_command_flow(mock_confirm, mock_execute, mock_create):
+    priv_cmd = PrivilegedCommand(
+        cmd=["sudo", "btrfs", "subvolume", "snapshot", "/", "/.snapshots/pre_update"],
+        reason="Crear snapshot",
+    )
+    mock_create.return_value = priv_cmd
+    mock_execute.return_value = (True, "Snapshot created")
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    mock_create.assert_called_once_with("pre_update")
+    mock_confirm.assert_called_once()
+    mock_execute.assert_called_once_with(priv_cmd)
+
+
+@patch("twili.cli.create_snapshot")
+@patch("twili.cli.execute_confirmed")
+@patch("twili.cli.Confirm.ask", return_value=True)
+def test_backup_command_flow(mock_confirm, mock_execute, mock_create):
+    priv_cmd = PrivilegedCommand(
+        cmd=["sudo", "btrfs", "subvolume", "snapshot", "/", "/.snapshots/manual_backup"],
+        reason="Crear snapshot",
+    )
+    mock_create.return_value = priv_cmd
+    mock_execute.return_value = (True, "Snapshot created")
+
+    result = runner.invoke(app, ["backup"])
+    assert result.exit_code == 0
+    mock_create.assert_called_once()
+    mock_confirm.assert_called_once()
+    mock_execute.assert_called_once_with(priv_cmd)
+
+
+@patch("twili.cli.restore_snapshot")
+@patch("twili.cli.execute_confirmed")
+@patch("twili.cli.Confirm.ask", return_value=True)
+def test_restore_command_flow(mock_confirm, mock_execute, mock_restore):
+    priv_cmd = PrivilegedCommand(
+        cmd=["sudo", "btrfs", "subvolume", "set-default", "snap1", "/"],
+        reason="Restaurar snapshot",
+    )
+    mock_restore.return_value = priv_cmd
+    mock_execute.return_value = (True, "Snapshot restored")
+
+    result = runner.invoke(app, ["restore", "snap1"])
+    assert result.exit_code == 0
+    mock_restore.assert_called_once_with("snap1")
+    mock_confirm.assert_called_once()
+    mock_execute.assert_called_once_with(priv_cmd)

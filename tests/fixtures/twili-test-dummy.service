@@ -1,0 +1,10 @@
+[Unit]
+Description=Twili test dummy service (no-op, seguro)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/true
+RemainAfterExit=yes
+
+[Install]
+WantedBy=default.target
