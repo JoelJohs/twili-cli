@@ -8,21 +8,36 @@ from twili.modules.services import apply_services
 
 @patch("twili.modules.services.run_command")
 def test_apply_services(mock_run):
+    mock_run.return_value = (0, "success", "")
     manifest = Manifest(
         services_user={
             "waybar": {"enabled": True, "active": True},
             "hyprpaper": {"enabled": False, "active": False},
         }
     )
-    
-    apply_services(manifest)
-    
+
+    result = apply_services(manifest)
+    assert result is True
+
     mock_run.assert_has_calls([
         call(["systemctl", "--user", "enable", "waybar"]),
         call(["systemctl", "--user", "start", "waybar"]),
         call(["systemctl", "--user", "disable", "hyprpaper"]),
-        call(["systemctl", "--user", "stop", "hyprpaper"])
+        call(["systemctl", "--user", "stop", "hyprpaper"]),
     ], any_order=True)
+
+
+@patch("twili.modules.services.run_command")
+def test_apply_services_propagates_failure(mock_run):
+    mock_run.return_value = (1, "", "Failed to start unit")
+    manifest = Manifest(
+        services_user={
+            "waybar": {"enabled": True, "active": True},
+        }
+    )
+
+    result = apply_services(manifest)
+    assert result is False
 
 
 @pytest.mark.integration

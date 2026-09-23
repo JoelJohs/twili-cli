@@ -1,7 +1,7 @@
 from unittest.mock import patch
 
 from twili.core.config import Manifest
-from twili.core.privileged import PrivilegedCommand, execute_confirmed
+from twili.core.privileged import PrivilegedCommand, verify_confirmed
 from twili.modules.packages import install_packages
 
 
@@ -82,28 +82,27 @@ def test_install_packages_all_installed_returns_empty(mock_is_installed):
     assert cmds == []
 
 
+# T011: Confirma que install_packages NUNCA ejecuta run_command ni verify_confirmed.
+# Solo construye PrivilegedCommand.
 @patch("twili.core.state.run_command")
-@patch("twili.core.privileged.run_command")
 @patch("twili.modules.packages.is_package_installed")
-def test_execute_confirmed_verifies_real_effect(
-    mock_module_installed, mock_priv_run, mock_state_run
+def test_install_packages_never_executes_commands_and_verify_works(
+    mock_module_installed, mock_state_run
 ):
-    # During install_packages, package is not installed yet
     mock_module_installed.return_value = False
 
     manifest = Manifest(packages_pacman={"hyprland": "latest"})
-    cmds = install_packages(manifest)
-    assert len(cmds) == 1
 
+    # Aseguramos que install_packages no llama a run_command
+    with patch("twili.core.executor.run_command") as mock_executor_run:
+        cmds = install_packages(manifest)
+        mock_executor_run.assert_not_called()
+
+    assert len(cmds) == 1
     priv_cmd = cmds[0]
 
-    # Mock sudo command execution succeeds
-    mock_priv_run.return_value = (0, "installed hyprland", "")
-
-    # When state is checked for verification via pacman -Qq hyprland, return code 0 (installed)
+    # Al verificar con verify_confirmed, solo se comprueba el estado (pacman -Qq)
     mock_state_run.return_value = (0, "hyprland 0.40.0", "")
-
-    success, _msg = execute_confirmed(priv_cmd)
+    success, _msg = verify_confirmed(priv_cmd)
     assert success is True
-    mock_priv_run.assert_called_once_with(priv_cmd.cmd)
     mock_state_run.assert_called_with(["pacman", "-Qq", "hyprland"])

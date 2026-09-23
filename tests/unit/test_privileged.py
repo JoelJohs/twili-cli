@@ -1,14 +1,22 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from twili.core import privileged
 from twili.core.privileged import (
     PrivilegedCommand,
     build_aur_install,
     build_pacman_install,
     build_snapshot_create,
     build_snapshot_restore,
-    execute_confirmed,
+    verify_confirmed,
 )
+
+
+def test_privileged_module_has_no_run_command():
+    """Test estructural: privileged.py NUNCA debe ejecutar subprocesos."""
+    assert not hasattr(privileged, "run_command"), (
+        "El módulo privileged no debe importar ni definir run_command (Opción 2: verify-only)"
+    )
 
 
 def test_build_pacman_install():
@@ -29,7 +37,7 @@ def test_build_aur_install():
     assert "paru" in cmd.cmd
     assert "-S" in cmd.cmd
     assert "quickshell-git" in cmd.cmd
-    assert cmd.reason != ""
+    assert "paru solicitará sudo internamente" in cmd.reason.lower()
     assert callable(cmd.verify)
 
 
@@ -60,11 +68,10 @@ def test_build_snapshot_restore():
     assert "set-default" in cmd.cmd
     assert snapshot_id in cmd.cmd
     assert cmd.reason != ""
+    assert callable(cmd.verify)
 
 
-@patch("twili.core.privileged.run_command")
-def test_execute_confirmed_success_with_verify(mock_run):
-    mock_run.return_value = (0, "Success output", "")
+def test_verify_confirmed_success():
     verify_fn = MagicMock(return_value=True)
     priv_cmd = PrivilegedCommand(
         cmd=["sudo", "pacman", "-S", "test"],
@@ -72,32 +79,13 @@ def test_execute_confirmed_success_with_verify(mock_run):
         verify=verify_fn,
     )
 
-    success, msg = execute_confirmed(priv_cmd)
+    success, msg = verify_confirmed(priv_cmd)
     assert success is True
-    assert "Success output" in msg
-    mock_run.assert_called_once_with(["sudo", "pacman", "-S", "test"])
+    assert "exitosa" in msg.lower() or "detectado" in msg.lower() or "success" in msg.lower()
     verify_fn.assert_called_once()
 
 
-@patch("twili.core.privileged.run_command")
-def test_execute_confirmed_command_fails(mock_run):
-    mock_run.return_value = (1, "", "Error pacman lock")
-    verify_fn = MagicMock(return_value=True)
-    priv_cmd = PrivilegedCommand(
-        cmd=["sudo", "pacman", "-S", "test"],
-        reason="test installation",
-        verify=verify_fn,
-    )
-
-    success, msg = execute_confirmed(priv_cmd)
-    assert success is False
-    assert "Error pacman lock" in msg or "1" in msg
-    verify_fn.assert_not_called()
-
-
-@patch("twili.core.privileged.run_command")
-def test_execute_confirmed_verify_fails(mock_run):
-    mock_run.return_value = (0, "Command completed with 0", "")
+def test_verify_confirmed_verify_fails():
     verify_fn = MagicMock(return_value=False)
     priv_cmd = PrivilegedCommand(
         cmd=["sudo", "pacman", "-S", "test"],
@@ -105,24 +93,20 @@ def test_execute_confirmed_verify_fails(mock_run):
         verify=verify_fn,
     )
 
-    success, msg = execute_confirmed(priv_cmd)
+    success, msg = verify_confirmed(priv_cmd)
     assert success is False
     assert "verificación" in msg.lower() or "verification" in msg.lower()
     verify_fn.assert_called_once()
 
 
-# T030a: test automatizado que mockea confirmación del usuario como "sí"
-# y valida que verify() fallido se reporta como fallo sin asumir éxito.
-@patch("twili.core.privileged.run_command")
-def test_t030a_confirmed_execution_with_failing_verify_reports_failure(mock_run):
-    # Simula que el usuario confirmó la ejecución ("sí") en el flujo
+# T030a: usuario confirma que ya lo corrió en otra terminal, verify() falla
+# y verify_confirmed reporta el fallo sin asumir éxito.
+def test_t030a_confirmed_execution_with_failing_verify_reports_failure():
+    # Simula que el usuario confirmó que ya ejecutó el comando en otra terminal
     user_confirmed = True
     assert user_confirmed is True
 
-    # El subproceso corre y retorna rc=0 (aparente éxito del proceso)
-    mock_run.return_value = (0, "pacman finished rc=0", "")
-
-    # Sin embargo, la verificación del efecto real en el sistema falla
+    # La verificación del efecto real en el sistema falla
     mock_verify = MagicMock(return_value=False)
 
     priv_cmd = PrivilegedCommand(
@@ -131,10 +115,8 @@ def test_t030a_confirmed_execution_with_failing_verify_reports_failure(mock_run)
         verify=mock_verify,
     )
 
-    # execute_confirmed debe detectar el fallo de verify() y retornar (False, ...)
-    success, msg = execute_confirmed(priv_cmd)
+    success, msg = verify_confirmed(priv_cmd)
 
     assert success is False
     assert "verificación" in msg.lower() or "verification" in msg.lower()
-    mock_run.assert_called_once_with(priv_cmd.cmd)
     mock_verify.assert_called_once()
