@@ -29,3 +29,4 @@ def test_restore_snapshot_returns_privileged_command():
         "/",
     ]
     assert "snapshot_123" in cmd.reason
+    assert callable(cmd.verify)
