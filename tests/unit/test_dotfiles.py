@@ -30,6 +30,36 @@ def test_apply_dotfiles_symlink(mock_config_home, tmp_path):
     target_path = mock_home / "hypr"
     assert target_path.is_symlink()
     assert target_path.resolve() == hypr_source.resolve()
+
+
+@patch("twili.modules.dotfiles.get_xdg_config_home")
+def test_apply_dotfiles_delta_format_and_broken_symlink(mock_config_home, tmp_path):
+    mock_home = tmp_path / "config_home"
+    mock_home.mkdir()
+    mock_config_home.return_value = mock_home
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    hypr_conf_source = repo_dir / "config" / "hypr" / "hyprland.conf"
+    hypr_conf_source.parent.mkdir(parents=True)
+    hypr_conf_source.write_text("test config")
+
+    target_path = mock_home / "hypr" / "hyprland.conf"
+    target_path.parent.mkdir(parents=True)
+    # Create broken symlink to test replacement
+    target_path.symlink_to(repo_dir / "nonexistent.conf")
+    assert target_path.is_symlink()
+
+    delta_dotfiles = {
+        "$XDG_CONFIG_HOME/hypr/hyprland.conf": "config/hypr/hyprland.conf"
+    }
+
+    with patch("twili.modules.dotfiles.Path.cwd", return_value=repo_dir):
+        apply_dotfiles(delta_dotfiles)
+
+    assert target_path.is_symlink()
+    assert target_path.resolve() == hypr_conf_source.resolve()
+
     
 def test_apply_dotfiles_fragments(tmp_path):
     """Integration test: fragment regeneration preserves the fixed config file.
