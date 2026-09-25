@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from typer.testing import CliRunner
 
@@ -114,10 +114,24 @@ def test_install_command_services_failed(
     mock_services.assert_called_once()
 
 
+from twili.core.config import Manifest
+
+
+@patch("twili.cli.compute_delta")
 @patch("twili.cli.create_snapshot")
 @patch("twili.cli.verify_confirmed")
 @patch("twili.cli.Confirm.ask", return_value=True)
-def test_update_command_flow(mock_confirm, mock_verify, mock_create):
+def test_update_command_flow(mock_confirm, mock_verify, mock_create, mock_delta):
+    delta_mock = MagicMock()
+    delta_mock.has_changes.return_value = True
+    delta_mock.requires_privileged.return_value = True
+    delta_mock.new_pacman = []
+    delta_mock.new_aur = []
+    delta_mock.modified_dotfiles = {}
+    delta_mock.new_services = []
+    delta_mock.summary.return_value = {}
+    mock_delta.return_value = delta_mock
+
     priv_cmd = PrivilegedCommand(
         cmd=["sudo", "btrfs", "subvolume", "snapshot", "/", "/.snapshots/pre_update"],
         reason="Crear snapshot",
