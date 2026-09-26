@@ -164,19 +164,8 @@ def test_backup_command_flow(mock_confirm, mock_verify, mock_create):
     mock_verify.assert_called_once_with(priv_cmd)
 
 
-@patch("twili.cli.restore_snapshot")
-@patch("twili.cli.verify_confirmed")
-@patch("twili.cli.Confirm.ask", return_value=True)
-def test_restore_command_flow(mock_confirm, mock_verify, mock_restore):
-    priv_cmd = PrivilegedCommand(
-        cmd=["sudo", "btrfs", "subvolume", "set-default", "snap1", "/"],
-        reason="Restaurar snapshot",
-    )
-    mock_restore.return_value = priv_cmd
-    mock_verify.return_value = (True, "Snapshot restored")
-
+@patch("twili.modules.restore.execute_restore", return_value=0)
+def test_restore_command_flow(mock_execute):
     result = runner.invoke(app, ["restore", "snap1"])
     assert result.exit_code == 0
-    mock_restore.assert_called_once_with("snap1")
-    mock_confirm.assert_called_once()
-    mock_verify.assert_called_once_with(priv_cmd)
+    mock_execute.assert_called_once_with("snap1")
