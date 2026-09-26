@@ -62,3 +62,28 @@ def test_cli_restore_explicit_success(mock_handle, tmp_path: Path):
         assert result.exit_code == 0
         mock_exec.assert_called_once_with("valid_snap")
 
+
+def test_cli_restore_with_custom_options(tmp_path: Path):
+    custom_snap_dir = tmp_path / "custom_snapshots"
+    custom_snap_dir.mkdir()
+    custom_subvol = tmp_path / "custom_subvol"
+    custom_subvol.mkdir()
+
+    with patch("twili.modules.restore.execute_restore", return_value=0) as mock_exec:
+        result = runner.invoke(
+            app,
+            [
+                "restore",
+                "--snapshots-dir",
+                str(custom_snap_dir),
+                "--subvol-path",
+                str(custom_subvol),
+            ],
+        )
+        assert result.exit_code == 0
+        mock_exec.assert_called_once_with(
+            None,
+            base_path=custom_snap_dir,
+            subvol_path=custom_subvol,
+        )
+
