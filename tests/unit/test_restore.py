@@ -14,14 +14,14 @@ from twili.modules.snapshots import restore_snapshot
 def test_get_default_subvolume_success(mock_run):
     mock_run.return_value = (0, "ID 256 gen 10 top level 5 path @\n", "")
     assert get_default_subvolume("/") == "ID 256 gen 10 top level 5 path @"
-    mock_run.assert_called_once_with(["btrfs", "subvolume", "get-default", "/"])
+    mock_run.assert_called_once_with(["sudo", "-n", "btrfs", "subvolume", "get-default", "/"])
 
 
 @patch("twili.core.state.run_command")
 def test_get_default_subvolume_failure(mock_run):
     mock_run.return_value = (1, "", "ERROR: not a btrfs filesystem\n")
     assert get_default_subvolume("/") is None
-    mock_run.assert_called_once_with(["btrfs", "subvolume", "get-default", "/"])
+    mock_run.assert_called_once_with(["sudo", "-n", "btrfs", "subvolume", "get-default", "/"])
 
 
 @patch("twili.core.state.get_default_subvolume")
