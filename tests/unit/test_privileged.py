@@ -65,8 +65,7 @@ def test_build_snapshot_restore():
     assert isinstance(cmd, PrivilegedCommand)
     assert "sudo" in cmd.cmd
     assert "btrfs" in cmd.cmd
-    assert "set-default" in cmd.cmd
-    assert snapshot_id in cmd.cmd
+    assert f"/.snapshots/{snapshot_id}" in cmd.cmd
     assert cmd.reason != ""
     assert callable(cmd.verify)
 

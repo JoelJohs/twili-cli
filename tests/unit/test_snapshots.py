@@ -25,8 +25,7 @@ def test_restore_snapshot_returns_privileged_command():
         "btrfs",
         "subvolume",
         "set-default",
-        "snapshot_123",
-        "/",
+        "/.snapshots/snapshot_123",
     ]
     assert "snapshot_123" in cmd.reason
     assert callable(cmd.verify)

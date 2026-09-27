@@ -48,7 +48,7 @@ def test_build_snapshot_restore_verify_callable_exercised(mock_is_default):
     snapshot_id = "pre_update_test_123"
     cmd = build_snapshot_restore(snapshot_id)
     assert isinstance(cmd, PrivilegedCommand)
-    assert cmd.cmd == ["sudo", "btrfs", "subvolume", "set-default", snapshot_id, "/"]
+    assert cmd.cmd == ["sudo", "btrfs", "subvolume", "set-default", f"/.snapshots/{snapshot_id}"]
     assert callable(cmd.verify)
 
     # Ejercitar verificación exitosa
@@ -66,7 +66,7 @@ def test_restore_snapshot_module_wrapper_exercised(mock_is_default):
     snapshot_id = "pre_update_test_456"
     cmd = restore_snapshot(snapshot_id)
     assert isinstance(cmd, PrivilegedCommand)
-    assert cmd.cmd == ["sudo", "btrfs", "subvolume", "set-default", snapshot_id, "/"]
+    assert cmd.cmd == ["sudo", "btrfs", "subvolume", "set-default", f"/.snapshots/{snapshot_id}"]
 
     mock_is_default.return_value = True
     assert cmd.verify() is True
@@ -320,7 +320,7 @@ def test_safety_snapshot_success_proceeds_to_restore(mock_create, mock_restore, 
 
     assert code == 0
     mock_create.assert_called_once()
-    mock_restore.assert_called_once_with("target_snapshot")
+    mock_restore.assert_called_once_with("target_snapshot", base_path=str(snapshots_dir))
     assert handler.call_count == 2
 
 
