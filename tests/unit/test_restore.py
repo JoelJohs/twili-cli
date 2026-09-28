@@ -2,8 +2,13 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from twili.core.privileged import PrivilegedCommand, build_snapshot_restore
-from twili.core.state import get_default_subvolume, is_default_subvolume
+from twili.core.state import (
+    SudoAuthenticationRequiredError,
+    get_default_subvolume,
+    is_default_subvolume,
+)
 from twili.modules.snapshots import restore_snapshot
+import pytest
 
 
 # ---------------------------------------------------------------------------
@@ -18,10 +23,29 @@ def test_get_default_subvolume_success(mock_run):
 
 
 @patch("twili.core.state.run_command")
+def test_get_default_subvolume_missing_sudo_credentials_raises(mock_run):
+    mock_run.return_value = (1, "", "sudo: a password is required\n")
+    with pytest.raises(SudoAuthenticationRequiredError) as exc_info:
+        get_default_subvolume("/")
+    assert "Faltan credenciales de sudo" in str(exc_info.value)
+    assert "sudo -v" in str(exc_info.value)
+    mock_run.assert_called_once_with(["sudo", "-n", "btrfs", "subvolume", "get-default", "/"])
+
+
+@patch("twili.core.state.run_command")
 def test_get_default_subvolume_failure(mock_run):
     mock_run.return_value = (1, "", "ERROR: not a btrfs filesystem\n")
     assert get_default_subvolume("/") is None
     mock_run.assert_called_once_with(["sudo", "-n", "btrfs", "subvolume", "get-default", "/"])
+
+
+@patch("twili.core.state.get_default_subvolume")
+def test_is_default_subvolume_missing_sudo_credentials_propagates(mock_get_default):
+    mock_get_default.side_effect = SudoAuthenticationRequiredError(
+        "Faltan credenciales de sudo en esta terminal. Ejecuta 'sudo -v' aquí y confirma de nuevo."
+    )
+    with pytest.raises(SudoAuthenticationRequiredError):
+        is_default_subvolume("pre_update_20260925", "/")
 
 
 @patch("twili.core.state.get_default_subvolume")
@@ -402,6 +426,80 @@ def test_restore_logging_on_target_failure(mock_log, tmp_path: Path):
     assert log_entry.command == "restore"
     assert log_entry.status == "FAILED"
     assert "restore_snapshot" in log_entry.details["error"]
+
+
+# ---------------------------------------------------------------------------
+# Phase 7: Tests para manejo de credenciales sudo en verificación (FR-010 / Principio IV)
+# ---------------------------------------------------------------------------
+
+from twili.modules.restore import handle_privileged_command
+
+
+@patch("twili.modules.restore.Confirm.ask")
+@patch("twili.modules.restore.verify_confirmed")
+def test_handle_privileged_command_missing_sudo_retry_success(mock_verify, mock_ask, capsys):
+    priv_cmd = PrivilegedCommand(
+        cmd=["sudo", "btrfs", "subvolume", "set-default", "/.snapshots/snap1"],
+        reason="Restaurar snapshot",
+    )
+    # Primera verificación: faltan credenciales; segunda: éxito tras sudo -v
+    mock_verify.side_effect = [
+        SudoAuthenticationRequiredError("Faltan credenciales de sudo en esta terminal. Ejecuta 'sudo -v' aquí y confirma de nuevo."),
+        (True, "Verificación exitosa: efecto real detectado"),
+    ]
+    # Usuario confirma ejecución y luego confirma que ya ejecutó sudo -v
+    mock_ask.side_effect = [True, True]
+
+    success = handle_privileged_command(priv_cmd)
+    assert success is True
+    assert mock_verify.call_count == 2
+    assert mock_ask.call_count == 2
+    captured = capsys.readouterr()
+    assert "Faltan credenciales de sudo en esta terminal" in captured.out
+    assert "sudo -v" in captured.out
+
+
+@patch("twili.modules.restore.Confirm.ask")
+@patch("twili.modules.restore.verify_confirmed")
+def test_handle_privileged_command_missing_sudo_retry_declined(mock_verify, mock_ask, capsys):
+    priv_cmd = PrivilegedCommand(
+        cmd=["sudo", "btrfs", "subvolume", "set-default", "/.snapshots/snap1"],
+        reason="Restaurar snapshot",
+    )
+    mock_verify.side_effect = SudoAuthenticationRequiredError(
+        "Faltan credenciales de sudo en esta terminal. Ejecuta 'sudo -v' aquí y confirma de nuevo."
+    )
+    # Usuario confirma ejecución pero declina reintentar
+    mock_ask.side_effect = [True, False]
+
+    success = handle_privileged_command(priv_cmd)
+    assert success is False
+    assert mock_verify.call_count == 1
+    assert mock_ask.call_count == 2
+    captured = capsys.readouterr()
+    assert "cancelada" in captured.out.lower()
+
+
+@patch("twili.modules.restore.Confirm.ask")
+@patch("twili.modules.restore.verify_confirmed")
+def test_handle_privileged_command_effect_not_detected_fails_without_retry(mock_verify, mock_ask, capsys):
+    priv_cmd = PrivilegedCommand(
+        cmd=["sudo", "btrfs", "subvolume", "set-default", "/.snapshots/snap1"],
+        reason="Restaurar snapshot",
+    )
+    # Efecto no detectado (mismatch)
+    mock_verify.return_value = (False, "La verificación falló: el efecto esperado no se detectó tras la ejecución")
+    # Usuario confirma ejecución
+    mock_ask.return_value = True
+
+    success = handle_privileged_command(priv_cmd)
+    assert success is False
+    assert mock_verify.call_count == 1
+    # Solo una pregunta (confirmación inicial), no se pregunta reintento de sudo
+    assert mock_ask.call_count == 1
+    captured = capsys.readouterr()
+    assert "Fallo en verificación" in captured.out
+
 
 
 
