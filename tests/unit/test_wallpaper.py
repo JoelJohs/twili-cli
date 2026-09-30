@@ -27,10 +27,22 @@ def test_set_wallpaper_success(tmp_path):
 
     with patch("shutil.which", return_value="/bin/skwd-wall"), \
          patch("twili.modules.wallpaper.run_command", return_value=(0, "ok", "")) as mock_run:
-        success, msg = set_wallpaper(img)
+        success, msg = set_wallpaper(img, apply_theme=False)
         assert success is True
         assert "Wallpaper aplicado" in msg
         mock_run.assert_called_once_with(["skwd-wall", "set", str(img.resolve())])
+
+
+def test_set_wallpaper_triggers_theming(tmp_path):
+    img = tmp_path / "valid.png"
+    img.write_text("fake image")
+
+    with patch("shutil.which", return_value="/bin/skwd-wall"), \
+         patch("twili.modules.wallpaper.run_command", return_value=(0, "ok", "")), \
+         patch("twili.modules.theme.apply_theme_from_wallpaper") as mock_theme:
+        success, msg = set_wallpaper(img, apply_theme=True)
+        assert success is True
+        mock_theme.assert_called_once_with(img)
 
 
 def test_set_wallpaper_command_failure(tmp_path):
