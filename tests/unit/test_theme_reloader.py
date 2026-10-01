@@ -74,6 +74,24 @@ def test_reload_gtk(monkeypatch):
     ] in calls
 
 
+def test_reload_fish(monkeypatch, tmp_path):
+    calls = []
+
+    def mock_run_command(cmd):
+        calls.append(cmd)
+        return 0, "", ""
+
+    monkeypatch.setattr("twili.modules.theme_reloader.run_command", mock_run_command)
+    monkeypatch.setattr("shutil.which", lambda bin: f"/usr/bin/{bin}")
+
+    dummy_fish_conf = tmp_path / "colors.fish"
+    dummy_fish_conf.write_text("# dummy")
+
+    success = reload_fish(dummy_fish_conf)
+    assert success is True
+    assert ["fish", "-c", f"source {dummy_fish_conf.resolve()}"] in calls
+
+
 def test_reload_all_components_graceful(monkeypatch):
     # Simula que nada está instalado o todo falla
     def mock_run_command(cmd):

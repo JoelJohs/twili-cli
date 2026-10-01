@@ -77,9 +77,9 @@ def test_render_all_component_templates(tmp_path, monkeypatch):
     assert "background #1a1520" in kitty_conf.read_text(encoding="utf-8")
 
     # 4. Fish
-    fish_colors = config_dir / "fish" / "conf.d" / "colors.fish"
+    fish_colors = config_dir / "fish" / "colors.fish"
     assert fish_colors.is_file()
-    assert "set -g fish_color_command #c8a8e0" in fish_colors.read_text(encoding="utf-8")
+    assert "set -U fish_color_command '#c8a8e0'" in fish_colors.read_text(encoding="utf-8")
 
     # 5. GTK / Qt Kvantum
     gtk3_css = config_dir / "gtk-3.0" / "colors.css"

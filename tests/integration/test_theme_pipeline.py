@@ -49,7 +49,7 @@ def test_theme_full_pipeline_cli(tmp_path, monkeypatch):
     assert (config_dir / "hypr" / "colors.conf").is_file()
     assert (config_dir / "quickshell" / "theme" / "colors.json").is_file()
     assert (config_dir / "kitty" / "colors.conf").is_file()
-    assert (config_dir / "fish" / "conf.d" / "colors.fish").is_file()
+    assert (config_dir / "fish" / "colors.fish").is_file()
     assert (config_dir / "gtk-3.0" / "colors.css").is_file()
     assert (config_dir / "Kvantum" / "Twili" / "Twili.kvconfig").is_file()
 
