@@ -75,6 +75,29 @@ def test_parse_matugen_palette():
     assert "term0" in colors
     assert "term15" in colors
 
+    # Verificar que los 6 colores ANSI base sean genuinamente distintos
+    ansi_base = [colors[f"term{i}"] for i in range(1, 7)]
+    assert len(set(ansi_base)) == 6, f"Colores ANSI colisionan: {ansi_base}"
+
+    # Verificar modo claro y contraste WCAG AA (>= 4.5:1)
+    from twili.modules.theme import contrast_ratio
+    sample_light_json = {
+        "is_dark_mode": False,
+        "colors": {
+            "primary": {"light": {"color": "#705289"}},
+            "surface": {"light": {"color": "#fff7fd"}},
+            "background": {"light": {"color": "#fff7fd"}},
+            "on_surface": {"light": {"color": "#1e1a20"}},
+        },
+    }
+    mode_l, colors_l = parse_matugen_palette(sample_light_json)
+    assert mode_l == "light"
+    ansi_light = [colors_l[f"term{i}"] for i in range(1, 7)]
+    assert len(set(ansi_light)) == 6, f"Colores ANSI light colisionan: {ansi_light}"
+    for i in range(1, 7):
+        cr = contrast_ratio(colors_l[f"term{i}"], colors_l["background"])
+        assert cr >= 4.5, f"Contraste insuficiente en term{i} ({colors_l[f'term{i}']} vs {colors_l['background']}): {cr:.2f}"
+
 
 def test_execute_matugen_image_mock(monkeypatch, tmp_path):
     from twili.modules.theme import execute_matugen_image
