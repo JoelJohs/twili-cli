@@ -94,9 +94,11 @@ def test_parse_matugen_palette():
     assert mode_l == "light"
     ansi_light = [colors_l[f"term{i}"] for i in range(1, 7)]
     assert len(set(ansi_light)) == 6, f"Colores ANSI light colisionan: {ansi_light}"
+    assert colors_l["term0"] == colors_l["on_surface"]
+    assert contrast_ratio(colors_l["term8"], colors_l["background"]) >= 6.0
     for i in range(1, 7):
         cr = contrast_ratio(colors_l[f"term{i}"], colors_l["background"])
-        assert cr >= 4.5, f"Contraste insuficiente en term{i} ({colors_l[f'term{i}']} vs {colors_l['background']}): {cr:.2f}"
+        assert cr >= 7.0, f"Contraste insuficiente en term{i} ({colors_l[f'term{i}']} vs {colors_l['background']}): {cr:.2f}"
 
 
 def test_execute_matugen_image_mock(monkeypatch, tmp_path):
