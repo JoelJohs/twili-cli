@@ -41,7 +41,21 @@ def test_reload_kitty(monkeypatch, tmp_path):
 
     success = reload_kitty(dummy_kitty_conf)
     assert success is True
-    assert ["kitty", "@", "set-colors", "--all", str(dummy_kitty_conf.resolve()), "--to", "unix:/tmp/mykitty"] in calls
+    assert ["kitty", "@", "--to", "unix:/tmp/mykitty", "set-colors", "--all", str(dummy_kitty_conf.resolve())] in calls
+
+
+def test_find_kitty_sockets_abstract(monkeypatch, tmp_path):
+    fake_proc_unix = tmp_path / "proc_net_unix"
+    fake_proc_unix.write_text(
+        "00000000cd4eb11b: 00000002 00000000 00010000 0001 01 29659 @mykitty-1234\n"
+        "00000000cd4eb11c: 00000002 00000000 00010000 0001 01 29660 /tmp/other.sock\n"
+    )
+
+    monkeypatch.delenv("KITTY_LISTEN_ON", raising=False)
+    from twili.modules.theme_reloader import find_kitty_sockets
+    
+    socks = find_kitty_sockets(proc_net_path=fake_proc_unix)
+    assert "unix:@mykitty-1234" in socks
 
 
 def test_reload_gtk(monkeypatch):
