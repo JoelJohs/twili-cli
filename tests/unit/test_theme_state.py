@@ -118,3 +118,71 @@ def test_execute_matugen_image_mock(monkeypatch, tmp_path):
     assert data["is_dark_mode"] is False
     assert err == ""
 
+
+def test_terminal_font_colors_light_mode_hierarchy_and_contrast():
+    from twili.modules.theme import synthesize_ansi_palette, contrast_ratio, hex_to_hsl
+    bg_light = "#fff7fd"
+    pal = synthesize_ansi_palette(
+        primary_hex="#705289",
+        is_dark=False,
+        bg_hex=bg_light,
+        on_surface_hex="#1e1a20",
+        outline_hex="#7c757e",
+    )
+    # 1. En modo claro, todas las fuentes normales deben tener contraste >= 7.0 (WCAG AAA)
+    for i in range(1, 7):
+        cr = contrast_ratio(pal[f"term{i}"], bg_light)
+        assert cr >= 7.0, f"term{i} tiene contraste insuficiente en modo claro: {cr:.2f}"
+
+    # 2. Las variantes resaltadas/brillantes (term9..14) deben ser MÁS OSCURAS que las normales, no más claras
+    for i in range(1, 7):
+        _, _, norm_l = hex_to_hsl(pal[f"term{i}"])
+        _, _, bright_l = hex_to_hsl(pal[f"term{i+8}"])
+        assert bright_l < norm_l, f"term{i+8} (L={bright_l:.2f}) debe ser más oscuro que term{i} (L={norm_l:.2f})"
+        cr_b = contrast_ratio(pal[f"term{i+8}"], bg_light)
+        assert cr_b >= 9.0, f"term{i+8} debe tener alto contraste en modo claro: {cr_b:.2f}"
+
+    # 3. term7 y term15 NO deben ser tonos claros que se pierdan con el fondo blanco
+    assert contrast_ratio(pal["term7"], bg_light) >= 7.0, f"term7 es invisible contra fondo claro: {pal['term7']}"
+    assert contrast_ratio(pal["term15"], bg_light) >= 12.0, f"term15 es invisible contra fondo claro: {pal['term15']}"
+
+    # 4. term_command para fish debe ser un tono oscuro y contrastado
+    assert "term_command" in pal
+    assert contrast_ratio(pal["term_command"], bg_light) >= 8.0
+
+
+def test_terminal_font_colors_dark_mode_hierarchy_and_contrast():
+    from twili.modules.theme import synthesize_ansi_palette, contrast_ratio, hex_to_hsl
+    bg_dark = "#151218"
+    pal = synthesize_ansi_palette(
+        primary_hex="#dfb7ff",
+        is_dark=True,
+        bg_hex=bg_dark,
+        on_surface_hex="#e7e0e8",
+        outline_hex="#3a2f50",  # Outline típicamente oscuro en M3
+    )
+    # 1. Normales deben tener contraste >= 6.0
+    for i in range(1, 7):
+        cr = contrast_ratio(pal[f"term{i}"], bg_dark)
+        assert cr >= 6.0, f"term{i} tiene contraste insuficiente en modo oscuro: {cr:.2f}"
+
+    # 2. Resaltados (term9..14) deben ser MÁS CLAROS y luminosos que los normales
+    for i in range(1, 7):
+        _, _, norm_l = hex_to_hsl(pal[f"term{i}"])
+        _, _, bright_l = hex_to_hsl(pal[f"term{i+8}"])
+        assert bright_l > norm_l, f"term{i+8} (L={bright_l:.2f}) debe ser más claro que term{i} (L={norm_l:.2f})"
+        cr_b = contrast_ratio(pal[f"term{i+8}"], bg_dark)
+        assert cr_b >= 8.5, f"term{i+8} debe tener alto contraste en modo oscuro: {cr_b:.2f}"
+
+    # 3. term0 no debe ser idéntico al fondo
+    assert pal["term0"] != bg_dark
+    assert contrast_ratio(pal["term0"], bg_dark) >= 1.5
+
+    # 4. term8 (comments y autosuggestions en fish) DEBE tener contraste garantizado >= 4.5
+    assert contrast_ratio(pal["term8"], bg_dark) >= 4.5
+
+    # 5. term_command para fish debe ser claro y luminoso
+    assert "term_command" in pal
+    assert contrast_ratio(pal["term_command"], bg_dark) >= 7.0
+
+
