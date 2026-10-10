@@ -78,8 +78,8 @@ def test_render_all_component_templates(tmp_path, monkeypatch):
 
     # 4. Fish
     fish_colors = config_dir / "fish" / "colors.fish"
-    assert fish_colors.is_file()
-    assert "set -U fish_color_command '#c8a8e0'" in fish_colors.read_text(encoding="utf-8")
+    assert "set -U fish_color_command '#c8a8e0' --bold" in fish_colors.read_text(encoding="utf-8")
+    assert "set -U fish_color_error '#f08080' --bold" in fish_colors.read_text(encoding="utf-8")
 
     # 5. GTK / Qt Kvantum
     gtk3_css = config_dir / "gtk-3.0" / "colors.css"
