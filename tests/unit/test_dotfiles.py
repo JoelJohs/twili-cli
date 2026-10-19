@@ -1,6 +1,12 @@
 from unittest.mock import patch
 
-from twili.modules.dotfiles import apply_dotfiles, apply_fragments
+from twili.modules.dotfiles import (
+    apply_dotfiles,
+    apply_fragments,
+    get_repo_root,
+    remove_dotfile,
+    remove_dotfiles,
+)
 
 
 @patch("twili.modules.dotfiles.get_xdg_config_home")
@@ -23,7 +29,7 @@ def test_apply_dotfiles_symlink(mock_config_home, tmp_path):
         }
     }
     
-    with patch("twili.modules.dotfiles.Path.cwd", return_value=repo_dir):
+    with patch("twili.modules.dotfiles.get_repo_root", return_value=repo_dir):
         apply_dotfiles(dotfiles_config)
     
     # Check that symlink was created correctly
@@ -54,7 +60,7 @@ def test_apply_dotfiles_delta_format_and_broken_symlink(mock_config_home, tmp_pa
         "$XDG_CONFIG_HOME/hypr/hyprland.conf": "config/hypr/hyprland.conf"
     }
 
-    with patch("twili.modules.dotfiles.Path.cwd", return_value=repo_dir):
+    with patch("twili.modules.dotfiles.get_repo_root", return_value=repo_dir):
         apply_dotfiles(delta_dotfiles)
 
     assert target_path.is_symlink()
@@ -160,3 +166,128 @@ def test_quickshell_dotfile_declared_and_valid():
     assert "colors.json" in content
     assert "background" in content
     assert "primary" in content
+
+
+@patch("twili.modules.dotfiles.get_xdg_config_home")
+def test_remove_dotfile_safe_symlink_inside_repo(mock_config_home, tmp_path):
+    mock_home = tmp_path / "config_home"
+    mock_home.mkdir()
+    mock_config_home.return_value = mock_home
+
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    source_file = repo_root / "config" / "hypr" / "hyprland.conf"
+    source_file.parent.mkdir(parents=True)
+    source_file.write_text("config")
+
+    target_file = mock_home / "hypr" / "hyprland.conf"
+    target_file.parent.mkdir(parents=True)
+    target_file.symlink_to(source_file)
+
+    target_str = "$XDG_CONFIG_HOME/hypr/hyprland.conf"
+    success = remove_dotfile(target_str, repo_root=repo_root)
+
+    assert success is True
+    assert not target_file.exists()
+    assert not target_file.is_symlink()
+    assert source_file.exists()  # source file remains in repo
+
+
+@patch("twili.modules.dotfiles.get_xdg_config_home")
+def test_remove_dotfile_broken_symlink_inside_repo(mock_config_home, tmp_path):
+    mock_home = tmp_path / "config_home"
+    mock_home.mkdir()
+    mock_config_home.return_value = mock_home
+
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    nonexistent_source = repo_root / "config" / "hypr" / "removed.conf"
+
+    target_file = mock_home / "hypr" / "removed.conf"
+    target_file.parent.mkdir(parents=True)
+    target_file.symlink_to(nonexistent_source)
+
+    target_str = "$XDG_CONFIG_HOME/hypr/removed.conf"
+    success = remove_dotfile(target_str, repo_root=repo_root)
+
+    assert success is True
+    assert not target_file.is_symlink()
+
+
+@patch("twili.modules.dotfiles.get_xdg_config_home")
+def test_remove_dotfile_symlink_outside_repo(mock_config_home, tmp_path, capsys):
+    mock_home = tmp_path / "config_home"
+    mock_home.mkdir()
+    mock_config_home.return_value = mock_home
+
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    outside_file = outside_dir / "external.conf"
+    outside_file.write_text("external")
+
+    target_file = mock_home / "external.conf"
+    target_file.symlink_to(outside_file)
+
+    target_str = "$XDG_CONFIG_HOME/external.conf"
+    success = remove_dotfile(target_str, repo_root=repo_root)
+
+    assert success is False
+    assert target_file.is_symlink()
+    assert target_file.exists()
+    captured = capsys.readouterr()
+    assert "apunta fuera del repositorio" in captured.out
+
+
+@patch("twili.modules.dotfiles.get_xdg_config_home")
+def test_remove_dotfile_regular_file_or_dir_not_removed(mock_config_home, tmp_path, capsys):
+    mock_home = tmp_path / "config_home"
+    mock_home.mkdir()
+    mock_config_home.return_value = mock_home
+
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+
+    regular_file = mock_home / "important.json"
+    regular_file.write_text("{}")
+
+    target_str = "$XDG_CONFIG_HOME/important.json"
+    success = remove_dotfile(target_str, repo_root=repo_root)
+
+    assert success is False
+    assert regular_file.exists()
+    assert not regular_file.is_symlink()
+    captured = capsys.readouterr()
+    assert "no es un enlace simbólico" in captured.out
+
+
+@patch("twili.modules.dotfiles.get_xdg_config_home")
+def test_remove_dotfiles_batch(mock_config_home, tmp_path):
+    mock_home = tmp_path / "config_home"
+    mock_home.mkdir()
+    mock_config_home.return_value = mock_home
+
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+
+    source1 = repo_root / "f1"
+    source1.write_text("1")
+    t1 = mock_home / "f1"
+    t1.symlink_to(source1)
+
+    t2 = mock_home / "f2"
+    t2.write_text("regular file")
+
+    removed = remove_dotfiles(["$XDG_CONFIG_HOME/f1", "$XDG_CONFIG_HOME/f2"], repo_root=repo_root)
+    assert removed == ["$XDG_CONFIG_HOME/f1"]
+    assert not t1.exists()
+    assert t2.exists()
+
+
+def test_get_repo_root_deterministic():
+    root = get_repo_root()
+    assert (root / "packages.toml").is_file()
+    assert (root / "pyproject.toml").is_file()
+

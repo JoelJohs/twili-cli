@@ -176,3 +176,30 @@ def test_load_state_record_missing_or_corrupt(tmp_path):
     res_corrupt = load_state_record(corrupt)
     assert res_corrupt.schema_version == 1
     assert res_corrupt.packages.pacman == []
+
+
+def test_compute_delta_identical_manifest_and_state_section_indexed():
+    """TDD Rojo: un manifiesto y estado con los mismos dotfiles deben dar removed_dotfiles vacio."""
+    from twili.core.config import Manifest
+    from twili.modules.delta import compute_delta
+
+    dotfiles_section_format = {
+        "hypr_binds": {"source": "src/hyprland/files/binds", "target": "$XDG_CONFIG_HOME/hypr/binds"},
+        "hypr_core": {"source": "src/hyprland/files/core", "target": "$XDG_CONFIG_HOME/hypr/core"},
+    }
+    state = StateRecord(
+        packages=PackagesState(pacman=["hyprland"], aur=[]),
+        services=ServicesState(user=[]),
+        dotfiles=dotfiles_section_format,
+    )
+    manifest = Manifest(
+        packages_pacman={"hyprland": "latest"},
+        packages_aur={},
+        services_user={},
+    )
+    manifest.dotfiles = dotfiles_section_format
+
+    delta = compute_delta(manifest, state)
+    assert delta.removed_dotfiles == []
+    assert delta.modified_dotfiles == {}
+
