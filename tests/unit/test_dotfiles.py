@@ -161,11 +161,19 @@ def test_quickshell_dotfile_declared_and_valid():
     assert qml_file.is_file(), f"El archivo QML no existe: {qml_file}"
     content = qml_file.read_text(encoding="utf-8")
     assert "/home/" not in content, "No debe haber rutas hardcodeadas con /home/ en el QML"
-    assert "FileView" in content
-    assert "watchChanges: true" in content or "watchChanges" in content
-    assert "colors.json" in content
-    assert "background" in content
-    assert "primary" in content
+    assert "Variants" in content
+    assert "TopBar" in content
+    assert "ScreenFrame" in content
+
+    # Check theme module reactivity
+    theme_file = repo_root / "src/quickshell/files/twili/theme/Theme.qml"
+    assert theme_file.is_file()
+    theme_content = theme_file.read_text(encoding="utf-8")
+    assert "FileView" in theme_content
+    assert "watchChanges: true" in theme_content or "watchChanges" in theme_content
+    assert "colors.json" in theme_content
+    assert "background" in theme_content
+    assert "primary" in theme_content
 
 
 @patch("twili.modules.dotfiles.get_xdg_config_home")
