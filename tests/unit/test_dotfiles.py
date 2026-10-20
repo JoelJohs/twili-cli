@@ -299,3 +299,53 @@ def test_get_repo_root_deterministic():
     assert (root / "packages.toml").is_file()
     assert (root / "pyproject.toml").is_file()
 
+
+@patch("twili.modules.dotfiles.get_xdg_config_home")
+def test_apply_dotfiles_preserves_quickshell_theme_colors(mock_config_home, tmp_path):
+    mock_home = tmp_path / "config_home"
+    mock_home.mkdir()
+    mock_config_home.return_value = mock_home
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    qs_shell_src = repo_dir / "src" / "quickshell" / "files" / "shell.qml"
+    qs_shell_src.parent.mkdir(parents=True)
+    qs_shell_src.write_text("// shell qml")
+    qs_twili_src = repo_dir / "src" / "quickshell" / "files" / "twili"
+    qs_twili_src.mkdir(parents=True)
+    (qs_twili_src / "qmldir").write_text("module twili")
+
+    # Simulate existing generated theme colors under ~/.config/quickshell/theme/colors.json
+    theme_dir = mock_home / "quickshell" / "theme"
+    theme_dir.mkdir(parents=True)
+    colors_file = theme_dir / "colors.json"
+    initial_colors = '{"colors": {"primary": "#ff00ff", "surface": "#121212"}}'
+    colors_file.write_text(initial_colors)
+
+    dotfiles_config = {
+        "quickshell": {
+            "source": "src/quickshell/files/shell.qml",
+            "target": "$XDG_CONFIG_HOME/quickshell/shell.qml",
+        },
+        "quickshell_twili": {
+            "source": "src/quickshell/files/twili",
+            "target": "$XDG_CONFIG_HOME/quickshell/twili",
+        },
+    }
+
+    with patch("twili.modules.dotfiles.get_repo_root", return_value=repo_dir):
+        apply_dotfiles(dotfiles_config)
+
+    # Verify colors.json is preserved untouched
+    assert colors_file.exists()
+    assert colors_file.read_text() == initial_colors
+
+    # Verify quickshell dotfiles were deployed correctly alongside it
+    shell_target = mock_home / "quickshell" / "shell.qml"
+    twili_target = mock_home / "quickshell" / "twili"
+    assert shell_target.is_symlink()
+    assert shell_target.resolve() == qs_shell_src.resolve()
+    assert twili_target.is_symlink()
+    assert twili_target.resolve() == qs_twili_src.resolve()
+
+

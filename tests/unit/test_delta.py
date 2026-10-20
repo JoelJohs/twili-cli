@@ -203,3 +203,38 @@ def test_compute_delta_identical_manifest_and_state_section_indexed():
     assert delta.removed_dotfiles == []
     assert delta.modified_dotfiles == {}
 
+
+def test_compute_delta_sc_007a_retained_dotfile_never_removed():
+    """SC-007(a): Un dotfile que sigue en el manifiesto NUNCA se retira, y la identidad
+    entre estado y deseado es consistente sin importar el nombre de seccion."""
+    from twili.core.config import Manifest
+    from twili.modules.delta import compute_delta
+
+    # State recorded with section names
+    state_dotfiles = {
+        "hypr_binds": {"source": "src/hyprland/files/binds", "target": "$XDG_CONFIG_HOME/hypr/binds"},
+        "legacy_widget": {"source": "src/quickshell/files/legacy.qml", "target": "$XDG_CONFIG_HOME/quickshell/shell.qml"},
+        "kitty": {"source": "src/kitty/files/kitty.conf", "target": "$XDG_CONFIG_HOME/kitty/kitty.conf"},
+    }
+    state = StateRecord(
+        dotfiles=state_dotfiles,
+    )
+    # Manifest retains hypr_binds (under new section key) and kitty, but drops legacy_widget
+    manifest_dotfiles = {
+        "hyprland_keybindings": {"source": "src/hyprland/files/binds", "target": "$XDG_CONFIG_HOME/hypr/binds"},
+        "kitty_terminal": {"source": "src/kitty/files/kitty.conf", "target": "$XDG_CONFIG_HOME/kitty/kitty.conf"},
+    }
+    manifest = Manifest(packages_pacman={}, packages_aur={}, services_user={})
+    manifest.dotfiles = manifest_dotfiles
+
+    delta = compute_delta(manifest, state)
+    # Retained dotfiles must NEVER be in removed_dotfiles
+    assert "$XDG_CONFIG_HOME/hypr/binds" not in delta.removed_dotfiles
+    assert "$XDG_CONFIG_HOME/kitty/kitty.conf" not in delta.removed_dotfiles
+    # Only the dropped dotfile is in removed_dotfiles
+    assert delta.removed_dotfiles == ["$XDG_CONFIG_HOME/quickshell/shell.qml"]
+    # Retained unchanged dotfiles must not be in modified_dotfiles
+    assert delta.modified_dotfiles == {}
+
+
+
