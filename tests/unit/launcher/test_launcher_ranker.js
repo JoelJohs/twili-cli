@@ -106,8 +106,8 @@ function run() {
     });
 
     test('Levenshtein adaptativo: len >= 6 tolera hasta 2 errores', () => {
-        // 'firefoz' (1 error) o 'fyerfox' (2 errores)
-        const results = Ranker.rankEntries('fyerfox', sampleCatalog, {});
+        // 'fyrefoz' (2 errores: 'y' por 'i', 'z' por 'x')
+        const results = Ranker.rankEntries('fyrefoz', sampleCatalog, {});
         assert.ok(results.length > 0);
         assert.strictEqual(results[0].id, 'firefox.desktop');
     });
