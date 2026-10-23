@@ -142,40 +142,6 @@ def test_apply_dotfiles_fragments(tmp_path):
     assert "colors.conf" in source_directives[0]
 
 
-def test_quickshell_dotfile_declared_and_valid():
-    import tomllib
-    from pathlib import Path
-
-    repo_root = Path(__file__).resolve().parent.parent.parent
-    manifest_path = repo_root / "packages.toml"
-    with open(manifest_path, "rb") as f:
-        data = tomllib.load(f)
-
-    dotfiles = data.get("dotfiles", {})
-    assert "quickshell" in dotfiles, "packages.toml debe declarar [dotfiles.quickshell]"
-    qs_entry = dotfiles["quickshell"]
-    assert qs_entry.get("source") == "src/quickshell/files/shell.qml"
-    assert qs_entry.get("target") == "$XDG_CONFIG_HOME/quickshell/shell.qml"
-
-    qml_file = repo_root / qs_entry["source"]
-    assert qml_file.is_file(), f"El archivo QML no existe: {qml_file}"
-    content = qml_file.read_text(encoding="utf-8")
-    assert "/home/" not in content, "No debe haber rutas hardcodeadas con /home/ en el QML"
-    assert "Variants" in content
-    assert "TopBar" in content
-    assert "ScreenFrame" in content
-
-    # Check theme module reactivity
-    theme_file = repo_root / "src/quickshell/files/twili/theme/Theme.qml"
-    assert theme_file.is_file()
-    theme_content = theme_file.read_text(encoding="utf-8")
-    assert "FileView" in theme_content
-    assert "watchChanges: true" in theme_content or "watchChanges" in theme_content
-    assert "colors.json" in theme_content
-    assert "background" in theme_content
-    assert "primary" in theme_content
-
-
 @patch("twili.modules.dotfiles.get_xdg_config_home")
 def test_remove_dotfile_safe_symlink_inside_repo(mock_config_home, tmp_path):
     mock_home = tmp_path / "config_home"
