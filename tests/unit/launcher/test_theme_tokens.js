@@ -125,11 +125,13 @@ function run() {
     });
 
     // 7. Animaciones y curvas
-    test('Tokens de duración de animación 200/150 ms y curva OutCubic', () => {
+    test('Tokens de duración de animación y curvas estándar y expresivas', () => {
         assert.strictEqual(getPropDefinition('animDurationFast').value, '150');
         assert.strictEqual(getPropDefinition('animDurationNormal').value, '200');
-        assert.strictEqual(getPropDefinition('animDurationSlow').value, '250');
+        assert.strictEqual(getPropDefinition('animDurationSlow').value, '350');
+        assert.strictEqual(getPropDefinition('animDurationOvershoot').value, '500');
         assert.strictEqual(getPropDefinition('easingOutCubic').value, 'Easing.OutCubic');
+        assert.strictEqual(getPropDefinition('easingEmphasized').value, 'Easing.OutBack');
     });
 
     // 8. Medidas de isla/píldora
