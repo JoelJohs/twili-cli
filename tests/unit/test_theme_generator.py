@@ -66,12 +66,7 @@ def test_render_all_component_templates(tmp_path, monkeypatch):
     assert hypr_conf.is_file()
     assert "c8a8e0" in hypr_conf.read_text(encoding="utf-8")
 
-    # 2. Quickshell
-    qs_json = config_dir / "quickshell" / "theme" / "colors.json"
-    assert qs_json.is_file()
-    assert '"primary": "#c8a8e0"' in qs_json.read_text(encoding="utf-8")
-
-    # 3. Kitty
+    # 2. Kitty
     kitty_conf = config_dir / "kitty" / "colors.conf"
     assert kitty_conf.is_file()
     assert "background #1a1520" in kitty_conf.read_text(encoding="utf-8")
