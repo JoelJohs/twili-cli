@@ -73,3 +73,25 @@ def test_no_signal_sent_when_wallpaper_is_static():
     guard.handle_window_count(windows=0)
     sender.assert_not_called()
     assert guard.is_paused is False
+
+
+def test_cleanup_sends_sigcont_on_exit_or_exception():
+    sender = MagicMock()
+    resolver = MagicMock(return_value=55777)
+    guard = WallpaperGuard(pid_resolver=resolver, signal_sender=sender)
+
+    # Pause it first
+    guard.handle_window_count(windows=1)
+    assert guard.is_paused is True
+    sender.reset_mock()
+
+    # Call cleanup (e.g. on exit / SIGINT / exception)
+    guard.cleanup()
+    sender.assert_called_once_with(55777, signal.SIGCONT)
+    assert guard.is_paused is False
+    assert guard.last_paused_pid is None
+
+    # Calling cleanup again when not paused does nothing
+    sender.reset_mock()
+    guard.cleanup()
+    sender.assert_not_called()
