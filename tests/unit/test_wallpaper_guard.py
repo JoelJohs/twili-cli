@@ -95,3 +95,24 @@ def test_cleanup_sends_sigcont_on_exit_or_exception():
     sender.reset_mock()
     guard.cleanup()
     sender.assert_not_called()
+
+
+def test_pid_resolved_on_each_event():
+    sender = MagicMock()
+    # Resolver returns PID 1000 initially, then PID 2000 after wallpaper change
+    resolver = MagicMock(side_effect=[1000, 2000])
+    guard = WallpaperGuard(pid_resolver=resolver, signal_sender=sender)
+
+    # First event with windows > 0 -> pauses PID 1000
+    guard.handle_window_count(windows=1)
+    sender.assert_called_once_with(1000, signal.SIGSTOP)
+    assert guard.last_paused_pid == 1000
+    sender.reset_mock()
+
+    # Next event: wallpaper changed to PID 2000 while windows are still open
+    guard.handle_window_count(windows=1)
+    # Resolver was called again (not cached)
+    assert resolver.call_count == 2
+    # Because PID changed to 2000 and windows > 0, pause signal is applied to PID 2000
+    sender.assert_called_once_with(2000, signal.SIGSTOP)
+    assert guard.last_paused_pid == 2000
