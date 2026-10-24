@@ -29,3 +29,25 @@ def test_pause_signal_sent_when_active_workspace_has_windows():
     guard.handle_window_count(windows=2)
     assert sender.call_count == 1
     assert guard.is_paused is True
+
+
+def test_resume_signal_sent_when_active_workspace_becomes_empty():
+    sender = MagicMock()
+    resolver = MagicMock(return_value=55777)
+    guard = WallpaperGuard(pid_resolver=resolver, signal_sender=sender)
+
+    # Put it in paused state
+    guard.handle_window_count(windows=1)
+    assert guard.is_paused is True
+    sender.reset_mock()
+
+    # Workspace becomes empty: windows == 0
+    guard.handle_window_count(windows=0)
+    sender.assert_called_once_with(55777, signal.SIGCONT)
+    assert guard.is_paused is False
+
+    # Second event with windows == 0: do NOT send CONT again
+    sender.reset_mock()
+    guard.handle_window_count(windows=0)
+    sender.assert_not_called()
+    assert guard.is_paused is False
