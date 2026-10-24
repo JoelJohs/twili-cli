@@ -116,3 +116,39 @@ def test_pid_resolved_on_each_event():
     # Because PID changed to 2000 and windows > 0, pause signal is applied to PID 2000
     sender.assert_called_once_with(2000, signal.SIGSTOP)
     assert guard.last_paused_pid == 2000
+
+
+def test_wallpaper_guard_service_declared_in_manifest():
+    import tomllib
+    from pathlib import Path
+
+    manifest_path = Path("packages.toml")
+    assert manifest_path.is_file()
+
+    with open(manifest_path, "rb") as f:
+        data = tomllib.load(f)
+
+    # 1. Declared in [services.user]
+    user_services = data.get("services", {}).get("user", {})
+    assert "twili-wallpaper-guard.service" in user_services
+    cfg = user_services["twili-wallpaper-guard.service"]
+    assert cfg.get("enabled") is True
+    assert cfg.get("active") is True
+
+    # 2. Declared in [dotfiles]
+    dotfiles = data.get("dotfiles", {})
+    guard_entry = next(
+        (v for v in dotfiles.values() if v.get("target") == "$XDG_CONFIG_HOME/systemd/user/twili-wallpaper-guard.service"),
+        None,
+    )
+    assert guard_entry is not None, "Debe existir un dotfile para twili-wallpaper-guard.service en systemd/user"
+    source_path = Path(guard_entry["source"])
+    assert source_path.is_file(), f"El archivo de unidad de servicio debe existir en {source_path}"
+
+    content = source_path.read_text(encoding="utf-8")
+    assert "PartOf=graphical-session.target" in content
+    assert "After=graphical-session.target" in content
+    assert "ExecStart=" in content
+    assert "twili wallpaper watch" in content
+    assert "Restart=on-failure" in content
+    assert "WantedBy=graphical-session.target" in content
