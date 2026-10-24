@@ -51,3 +51,25 @@ def test_resume_signal_sent_when_active_workspace_becomes_empty():
     guard.handle_window_count(windows=0)
     sender.assert_not_called()
     assert guard.is_paused is False
+
+
+def test_no_signal_sent_when_wallpaper_is_static():
+    from twili.modules.wallpaper_guard import find_animated_wallpaper_pid
+
+    # Resolver returns None when only skwd-paper-still is running
+    runner = MagicMock(return_value="1028 /usr/bin/skwd-paper-still --fill-mode fill\n")
+    assert find_animated_wallpaper_pid(runner=runner) is None
+
+    sender = MagicMock()
+    resolver = MagicMock(return_value=None)  # No animated process running (static)
+    guard = WallpaperGuard(pid_resolver=resolver, signal_sender=sender)
+
+    # Windows open
+    guard.handle_window_count(windows=5)
+    sender.assert_not_called()
+    assert guard.is_paused is False
+
+    # Windows close
+    guard.handle_window_count(windows=0)
+    sender.assert_not_called()
+    assert guard.is_paused is False
