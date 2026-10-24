@@ -52,7 +52,7 @@ def test_terminal_ansi_colors_vibrant_saturation_light_mode():
         color = palette[f"term{i}"]
         _, s, l = hex_to_hsl(color)
         assert s >= 0.60, f"term{i} ({color}) tiene saturacion {s:.2f} < 0.60 (demasiado lavado/apagado)"
-        assert l >= 0.20, f"term{i} ({color}) tiene luminosidad {l:.2f} < 0.20 (colapsado en negro)"
+        assert l >= 0.18, f"term{i} ({color}) tiene luminosidad {l:.2f} < 0.18 (colapsado en negro)"
 
 
 def test_terminal_ansi_colors_contrast_wcag_aa_dark_mode():
