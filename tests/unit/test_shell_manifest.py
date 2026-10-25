@@ -105,3 +105,23 @@ def test_osd_structure_and_ipc():
     media_lua = (repo_root / "src" / "hyprland" / "files" / "binds" / "media.lua").read_text(encoding="utf-8")
     assert "quickshell ipc call osd showBrightness" in media_lua
 
+
+def test_notifications_server_and_persistence():
+    repo_root = get_repo_root()
+    notif_path = repo_root / "src" / "quickshell" / "files" / "Notifications.qml"
+    assert notif_path.exists()
+    content = notif_path.read_text(encoding="utf-8")
+
+    assert "Quickshell.Services.Notifications" in content
+    assert "NotificationServer" in content
+    assert "mask: Region" in content
+    assert 'iconFont: "Symbols Nerd Font"' in content
+    assert "repeat: true" not in content, "Notifications must not use repetitive timers"
+    assert "notifications.json" in content
+    assert ".tmp" in content
+    assert "mv -f" in content
+
+    shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")
+    assert "Notifications" in shell_qml
+
+
