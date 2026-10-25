@@ -39,7 +39,7 @@ def test_quickshell_files_exist():
     files_dir = repo_root / "src" / "quickshell" / "files"
     assert files_dir.exists()
 
-    expected_files = ["shell.qml", "Bar.qml", "Theme.qml", "Clock.qml", "Workspaces.qml"]
+    expected_files = ["shell.qml", "Bar.qml", "Theme.qml", "Clock.qml", "Workspaces.qml", "qmldir"]
     for f in expected_files:
         p = files_dir / f
         assert p.exists(), f"Expected file {f} is missing in {files_dir}"
