@@ -66,15 +66,16 @@ def test_render_all_component_templates(tmp_path, monkeypatch):
     assert hypr_conf.is_file()
     assert "c8a8e0" in hypr_conf.read_text(encoding="utf-8")
 
-    # 2. Kitty
+    # 2. Kitty (paleta estándar fija por modo)
     kitty_conf = config_dir / "kitty" / "colors.conf"
     assert kitty_conf.is_file()
-    assert "background #1a1520" in kitty_conf.read_text(encoding="utf-8")
+    assert "background #000000" in kitty_conf.read_text(encoding="utf-8")
+    assert "foreground #ffffff" in kitty_conf.read_text(encoding="utf-8")
 
-    # 4. Fish
+    # 4. Fish (colores ANSI por nombre estándar)
     fish_colors = config_dir / "fish" / "colors.fish"
-    assert "set -U fish_color_command '#c8a8e0' --bold" in fish_colors.read_text(encoding="utf-8")
-    assert "set -U fish_color_error '#f08080' --bold" in fish_colors.read_text(encoding="utf-8")
+    assert "set -U fish_color_command blue --bold" in fish_colors.read_text(encoding="utf-8")
+    assert "set -U fish_color_error red --bold" in fish_colors.read_text(encoding="utf-8")
 
     # 5. GTK / Qt Kvantum
     gtk3_css = config_dir / "gtk-3.0" / "colors.css"
