@@ -82,3 +82,26 @@ def test_workspaces_connected_to_hyprland_ipc():
     assert "Hyprland.monitorFor" in ws_qml
     assert 'Hyprland.dispatch("workspace "' in ws_qml
     assert "Timer" not in ws_qml, "Workspaces.qml must not use polling Timers"
+
+
+def test_osd_structure_and_ipc():
+    repo_root = get_repo_root()
+    osd_path = repo_root / "src" / "quickshell" / "files" / "OSD.qml"
+    assert osd_path.exists()
+    content = osd_path.read_text(encoding="utf-8")
+
+    assert "Quickshell.Services.Pipewire" in content
+    assert "Quickshell.Io" in content
+    assert 'target: "osd"' in content
+    assert "showBrightness" in content
+    assert "mask: Region" in content
+    assert 'iconFont: "Symbols Nerd Font"' in content
+    assert "repeat: false" in content
+    assert "repeat: true" not in content, "OSD must only use single-shot dismiss timers"
+
+    shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")
+    assert "OSD" in shell_qml
+
+    media_lua = (repo_root / "src" / "hyprland" / "files" / "binds" / "media.lua").read_text(encoding="utf-8")
+    assert "quickshell ipc call osd showBrightness" in media_lua
+
