@@ -22,16 +22,21 @@ def test_packages_toml_contains_quickshell():
     assert qs_dotfile["target"] == "$XDG_CONFIG_HOME/quickshell"
 
 
-def test_quickshell_manifest_valid():
+def test_quickshell_service_defined():
     repo_root = get_repo_root()
-    manifest_path = repo_root / "src" / "quickshell" / "manifest.toml"
-    assert manifest_path.exists()
+    service_path = repo_root / "src" / "systemd" / "user" / "twili-shell.service"
+    assert service_path.exists()
+    content = service_path.read_text(encoding="utf-8")
+    assert "ExecStart=/usr/bin/quickshell" in content
+    assert "Restart=on-failure" in content
+    assert "PartOf=graphical-session.target" in content
 
-    with open(manifest_path, "rb") as f:
+    packages_path = repo_root / "packages.toml"
+    with open(packages_path, "rb") as f:
         data = tomllib.load(f)
+    assert "twili-shell.service" in data.get("services", {}).get("user", {})
+    assert "twili_shell_service" in data.get("dotfiles", {})
 
-    assert data.get("schema_version") == 1
-    assert data.get("component", {}).get("id") == "quickshell"
 
 
 def test_quickshell_files_exist():
