@@ -249,4 +249,12 @@ def test_e2e_template_contrast_kitty_and_fish_multiple_seeds():
             for svar in ["fish_color_normal", "fish_color_command", "fish_color_autosuggestion", "fish_color_cwd", "fish_color_selection"]:
                 assert svar in rendered_fish
 
+            if is_dark:
+                assert "fish_color_selection --background=blue black" in rendered_fish
+            else:
+                assert "fish_color_selection --background=blue white" in rendered_fish
+                assert k_colors["color3"] == "#a16207"
+                assert k_colors["color3"] != k_colors["color1"]
+
+
 

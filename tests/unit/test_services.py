@@ -6,8 +6,18 @@ from twili.core.config import Manifest
 from twili.modules.services import apply_services
 
 
+def test_wallpaper_guard_service_unit_file():
+    from pathlib import Path
+    service_path = Path("src/systemd/user/twili-wallpaper-guard.service")
+    assert service_path.exists()
+    content = service_path.read_text(encoding="utf-8")
+    assert "ExecStart=%h/Twili/.venv/bin/twili wallpaper watch" in content
+    assert "uv run" not in content
+
+
 @patch("twili.modules.services.run_command")
 def test_apply_services(mock_run):
+
     mock_run.return_value = (0, "success", "")
     manifest = Manifest(
         services_user={
