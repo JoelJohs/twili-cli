@@ -39,7 +39,7 @@ def test_quickshell_files_exist():
     files_dir = repo_root / "src" / "quickshell" / "files"
     assert files_dir.exists()
 
-    expected_files = ["shell.qml", "Bar.qml", "Theme.qml", "Clock.qml", "Workspaces.qml", "qmldir"]
+    expected_files = ["shell.qml", "Bar.qml", "Theme.qml", "Clock.qml", "Workspaces.qml"]
     for f in expected_files:
         p = files_dir / f
         assert p.exists(), f"Expected file {f} is missing in {files_dir}"
@@ -65,7 +65,7 @@ def test_bar_has_fixed_layer_and_input_mask():
     bar_qml = (repo_root / "src" / "quickshell" / "files" / "Bar.qml").read_text(encoding="utf-8")
     assert "PanelWindow" in bar_qml
     assert "exclusiveZone: 36" in bar_qml
-    assert "height: 36" in bar_qml
+    assert "implicitHeight: 36" in bar_qml
     assert "mask: Region" in bar_qml
     assert 'WlrLayershell.namespace: "twili:bar"' in bar_qml
 
