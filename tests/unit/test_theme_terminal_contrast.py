@@ -5,6 +5,7 @@ from twili.modules.theme import (
     execute_matugen_image,
     parse_matugen_palette,
     synthesize_ansi_palette,
+    get_standard_terminal_palette,
 )
 
 
@@ -115,6 +116,58 @@ def test_kitty_template_renders_valid_palette_both_modes():
             assert match_col is not None, f"color{i} no está presente o no es hex válido en modo {'dark' if is_dark else 'light'}"
 
 
+def test_standard_terminal_palettes_wcag_and_semantics():
+    for mode in ["dark", "light"]:
+        pal = get_standard_terminal_palette(mode)
+        bg = pal["background"]
+        fg = pal["foreground"]
+
+        # 1. Kitty: fondo sólido y texto contrastado
+        if mode == "dark":
+            assert bg == "#000000", "En modo oscuro, el fondo debe ser negro sólido"
+            assert fg == "#ffffff", "En modo oscuro, el texto debe ser blanco"
+        else:
+            assert bg == "#ffffff", "En modo claro, el fondo debe ser blanco"
+
+        # Cursor igual a foreground
+        assert pal["cursor"] == fg, "cursor debe ser igual a foreground"
+
+        # foreground sobre background >= 7:1
+        cr_fg = contrast_ratio(fg, bg)
+        assert cr_fg >= 7.0, f"Foreground CR {cr_fg:.2f} < 7:1 en modo {mode}"
+
+        # colores 1 a 6 y 9 a 14 >= 4.5:1 sobre el fondo
+        for i in [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14]:
+            c = pal[f"color{i}"]
+            cr = contrast_ratio(c, bg)
+            assert cr >= 4.5, f"color{i} ({c}) CR {cr:.2f} < 4.5:1 sobre fondo {bg} en modo {mode}"
+
+        # color8 >= 4.5:1 sobre el fondo
+        c8 = pal["color8"]
+        cr8 = contrast_ratio(c8, bg)
+        assert cr8 >= 4.5, f"color8 ({c8}) CR {cr8:.2f} < 4.5:1 sobre fondo {bg} en modo {mode}"
+
+        # color0 sobre color7 >= 4.5:1 (diálogos de nmtui)
+        c0 = pal["color0"]
+        c7 = pal["color7"]
+        cr_nmtui = contrast_ratio(c0, c7)
+        assert cr_nmtui >= 4.5, f"color0 ({c0}) sobre color7 ({c7}) CR {cr_nmtui:.2f} < 4.5:1 en modo {mode}"
+
+        # Exclusiones contra el fondo
+        if mode == "dark":
+            # color0 es negro sobre fondo negro, se excluye de exigencia contra fondo
+            pass
+        else:
+            # en claro, color7 y color15 son blancos/claros, se excluyen contra el fondo blanco
+            # pero color0 (negro) debe contrastar contra fondo blanco
+            cr0 = contrast_ratio(c0, bg)
+            assert cr0 >= 4.5, f"color0 ({c0}) debe contrastar contra fondo blanco en modo {mode}"
+
+        # Selección con buen contraste
+        cr_sel = contrast_ratio(pal["selection_foreground"], pal["selection_background"])
+        assert cr_sel >= 4.5, f"Par de selección ({pal['selection_foreground']} / {pal['selection_background']}) CR {cr_sel:.2f} < 4.5:1 en modo {mode}"
+
+
 def test_e2e_template_contrast_kitty_and_fish_multiple_seeds():
     kitty_path = Path("src/twili/theme/templates/kitty/colors.conf.j2")
     fish_path = Path("src/twili/theme/templates/fish/colors.fish.j2")
@@ -124,43 +177,14 @@ def test_e2e_template_contrast_kitty_and_fish_multiple_seeds():
     fish_raw = fish_path.read_text(encoding="utf-8")
 
     fixed_seeds = [
-        {
-            "name": "cyberpunk",
-            "prim_dark": "#d7bafb",
-            "prim_light": "#535a92",
-            "bg_dark": "#151218",
-            "bg_light": "#fbf8ff",
-            "on_s_dark": "#e7e0e8",
-            "on_s_light": "#1b1b21",
-            "out_dark": "#90909a",
-            "out_light": "#7c757e",
-        },
-        {
-            "name": "ocean",
-            "prim_dark": "#a3c9fe",
-            "prim_light": "#215fa6",
-            "bg_dark": "#0e141b",
-            "bg_light": "#f7f9ff",
-            "on_s_dark": "#dee3eb",
-            "on_s_light": "#131c24",
-            "out_dark": "#8c9199",
-            "out_light": "#72777f",
-        },
-        {
-            "name": "autumn",
-            "prim_dark": "#ffb77b",
-            "prim_light": "#8b5000",
-            "bg_dark": "#19120c",
-            "bg_light": "#fff8f4",
-            "on_s_dark": "#ede0d4",
-            "on_s_light": "#211a14",
-            "out_dark": "#998e83",
-            "out_light": "#7e756b",
-        },
+        {"name": "cyberpunk", "prim_dark": "#d7bafb", "prim_light": "#535a92", "bg_dark": "#151218", "bg_light": "#fbf8ff", "on_s_dark": "#e7e0e8", "on_s_light": "#1b1b21", "out_dark": "#90909a", "out_light": "#7c757e"},
+        {"name": "ocean", "prim_dark": "#a3c9fe", "prim_light": "#215fa6", "bg_dark": "#0e141b", "bg_light": "#f7f9ff", "on_s_dark": "#dee3eb", "on_s_light": "#131c24", "out_dark": "#8c9199", "out_light": "#72777f"},
+        {"name": "autumn", "prim_dark": "#ffb77b", "prim_light": "#8b5000", "bg_dark": "#19120c", "bg_light": "#fff8f4", "on_s_dark": "#ede0d4", "on_s_light": "#211a14", "out_dark": "#998e83", "out_light": "#7e756b"},
     ]
 
     for seed in fixed_seeds:
         for is_dark in [True, False]:
+            mode = "dark" if is_dark else "light"
             prim_target = seed["prim_dark"] if is_dark else seed["prim_light"]
             bg_target = seed["bg_dark"] if is_dark else seed["bg_light"]
             on_s_target = seed["on_s_dark"] if is_dark else seed["on_s_light"]
@@ -177,8 +201,9 @@ def test_e2e_template_contrast_kitty_and_fish_multiple_seeds():
                     "on_primary": {"color": "#3c255a" if is_dark else "#ffffff"},
                 },
             }
-            mode, pal = parse_matugen_palette(mock_data)
-            ctx = {"mode": mode, "colors": pal}
+            _, pal = parse_matugen_palette(mock_data)
+            terminal_pal = get_standard_terminal_palette(mode)
+            ctx = {"mode": mode, "colors": pal, "terminal": terminal_pal}
 
             rendered_kitty = render_template(kitty_raw, ctx)
             rendered_fish = render_template(fish_raw, ctx)
@@ -198,67 +223,30 @@ def test_e2e_template_contrast_kitty_and_fish_multiple_seeds():
 
             k_bg = k_colors["background"]
             k_fg = k_colors["foreground"]
-            assert contrast_ratio(k_fg, k_bg) >= 4.5, f"Kitty foreground CR < 4.5 in {seed['name']} {mode}"
-            assert contrast_ratio(k_colors["cursor"], k_bg) >= 4.5, f"Kitty cursor CR < 4.5 in {seed['name']} {mode}"
-            assert contrast_ratio(k_colors["selection_background"], k_bg) >= 4.5, f"Kitty selection_background CR < 4.5 in {seed['name']} {mode}"
-            assert contrast_ratio(k_colors["selection_foreground"], k_colors["selection_background"]) >= 4.5, f"Kitty selection_foreground CR on sel_bg < 4.5 in {seed['name']} {mode}"
-
             if is_dark:
-                ansi_check = [f"color{i}" for i in range(1, 16)]
+                assert k_bg == "#000000"
+                assert k_fg == "#ffffff"
             else:
-                ansi_check = [f"color{i}" for i in [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14]]
+                assert k_bg == "#ffffff"
+                assert k_fg == "#18181b"
 
-            for c_key in ansi_check:
-                cr = contrast_ratio(k_colors[c_key], k_bg)
-                assert cr >= 4.5, f"Kitty {c_key} ({k_colors[c_key]}) CR {cr:.2f} < 4.5 in {seed['name']} {mode}"
+            assert k_colors["cursor"] == k_fg
+            assert contrast_ratio(k_fg, k_bg) >= 7.0
 
-            # Parse fish colors
-            f_colors = {}
-            for line in rendered_fish.splitlines():
-                line = line.strip()
-                if line.startswith("set -U"):
-                    parts = line.split()
-                    var_name = parts[2]
-                    val = parts[3].strip("'")
-                    f_colors[var_name] = (val, parts[4:] if len(parts) > 4 else [])
+            # Kitty ANSI criteria
+            for i in [1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14]:
+                cr = contrast_ratio(k_colors[f"color{i}"], k_bg)
+                assert cr >= 4.5
 
-            # Essential Fish syntax colors must contrast >= 4.5:1 against background
-            syntax_vars = [
-                "fish_color_normal",
-                "fish_color_command",
-                "fish_color_keyword",
-                "fish_color_quote",
-                "fish_color_redirection",
-                "fish_color_end",
-                "fish_color_error",
-                "fish_color_param",
-                "fish_color_comment",
-                "fish_color_operator",
-                "fish_color_escape",
-                "fish_color_autosuggestion",
-                "fish_color_cwd",
-                "fish_color_user",
-                "fish_color_host",
-                "fish_color_cancel",
-            ]
-            for svar in syntax_vars:
-                assert svar in f_colors, f"Falta variable {svar} en plantilla de fish"
-                c_val = f_colors[svar][0]
-                cr = contrast_ratio(c_val, k_bg)
-                assert cr >= 4.5, f"Fish {svar} ({c_val}) CR {cr:.2f} < 4.5 in {seed['name']} {mode}"
+            cr_nmtui = contrast_ratio(k_colors["color0"], k_colors["color7"])
+            assert cr_nmtui >= 4.5, f"nmtui dialog CR {cr_nmtui:.2f} < 4.5 in {mode}"
 
-            # Fish selection and search match background must contrast >= 4.5:1 against background
-            for s_var in ["fish_color_selection", "fish_color_search_match"]:
-                assert s_var in f_colors, f"Falta {s_var} en plantilla de fish"
-                raw_val = f_colors[s_var][0]
-                assert raw_val.startswith("--background="), f"{s_var} debe configurar --background"
-                bg_col = raw_val.split("=")[1].strip("'")
-                cr_bg = contrast_ratio(bg_col, k_bg)
-                assert cr_bg >= 4.5, f"Fish {s_var} background ({bg_col}) CR {cr_bg:.2f} < 4.5 in {seed['name']} {mode}"
-                # Foreground on selection must also contrast >= 4.5:1
-                extra_args = f_colors[s_var][1]
-                assert len(extra_args) >= 1, f"{s_var} debe especificar un color de texto explícito sobre la selección"
-                fg_col = extra_args[0].strip("'")
-                cr_fg = contrast_ratio(fg_col, bg_col)
-                assert cr_fg >= 4.5, f"Fish {s_var} text ({fg_col}) on bg ({bg_col}) CR {cr_fg:.2f} < 4.5 in {seed['name']} {mode}"
+            # Fish must use named ANSI colors, NO hex codes derived from wallpaper
+            hex_matches = re.findall(r"#[0-9a-fA-F]{6}", rendered_fish)
+            assert len(hex_matches) == 0, f"Fish no debe usar códigos hex en {mode}, encontró: {hex_matches}"
+
+            # Check that fish defines essential named variables
+            for svar in ["fish_color_normal", "fish_color_command", "fish_color_autosuggestion", "fish_color_cwd", "fish_color_selection"]:
+                assert svar in rendered_fish
+
 
