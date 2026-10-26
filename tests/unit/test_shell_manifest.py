@@ -120,6 +120,8 @@ def test_notifications_server_and_persistence():
     assert "notifications.json" in content
     assert ".tmp" in content
     assert "mv -f" in content
+    assert "uniqueId" in content
+    assert "notifCounter" in content
 
     shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")
     assert "Notifications" in shell_qml
