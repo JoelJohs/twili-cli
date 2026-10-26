@@ -159,6 +159,12 @@ def test_launcher_structure_and_integration():
     assert "noDisplay" in content
     assert "categoriesList" in content
     assert "onTabPressed" in content
+    assert "launcher_favorites.json" in content
+    assert "toggleFavorite" in content
+    assert "isFavorite" in content
+    assert "games" in content
+    assert "favorites" in content
+    assert "Key_D" in content
 
     shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")
     assert "Launcher" in shell_qml
