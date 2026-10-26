@@ -127,3 +127,27 @@ def test_notifications_server_and_persistence():
     assert "Notifications" in shell_qml
 
 
+def test_launcher_structure_and_integration():
+    repo_root = get_repo_root()
+    launcher_path = repo_root / "src" / "quickshell" / "files" / "Launcher.qml"
+    assert launcher_path.exists()
+    content = launcher_path.read_text(encoding="utf-8")
+
+    assert "DesktopEntries.applications" in content
+    assert 'target: "launcher"' in content
+    assert "function toggle(): void" in content
+    assert "mask: Region" in content
+    assert "WlrKeyboardFocus.Exclusive" in content
+    assert "repeat: true" not in content, "Launcher must not use repetitive polling timers"
+    assert "uwsm" in content
+    assert "app" in content
+
+    shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")
+    assert "Launcher" in shell_qml
+
+    apps_lua = (repo_root / "src" / "hyprland" / "files" / "binds" / "apps.lua").read_text(encoding="utf-8")
+    assert "Space" in apps_lua
+    assert "quickshell ipc call launcher toggle" in apps_lua
+
+
+
