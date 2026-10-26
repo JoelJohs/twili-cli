@@ -44,7 +44,7 @@ def test_quickshell_files_exist():
     files_dir = repo_root / "src" / "quickshell" / "files"
     assert files_dir.exists()
 
-    expected_files = ["shell.qml", "Bar.qml", "Theme.qml", "Clock.qml", "Workspaces.qml"]
+    expected_files = ["shell.qml", "Bar.qml", "Theme.qml", "Clock.qml", "Workspaces.qml", "QuickSettings.qml"]
     for f in expected_files:
         p = files_dir / f
         assert p.exists(), f"Expected file {f} is missing in {files_dir}"
@@ -172,6 +172,40 @@ def test_launcher_structure_and_integration():
     apps_lua = (repo_root / "src" / "hyprland" / "files" / "binds" / "apps.lua").read_text(encoding="utf-8")
     assert "Space" in apps_lua
     assert "quickshell ipc call launcher toggle" in apps_lua
+
+
+def test_quicksettings_structure_and_integration():
+    repo_root = get_repo_root()
+    qs_path = repo_root / "src" / "quickshell" / "files" / "QuickSettings.qml"
+    assert qs_path.exists()
+    content = qs_path.read_text(encoding="utf-8")
+
+    assert "PanelWindow" in content
+    assert "exclusionMode: ExclusionMode.Ignore" in content
+    assert "WlrLayer.Overlay" in content
+    assert "mask: Region" in content
+    assert 'target: "quicksettings"' in content
+    assert "function toggle(): void" in content
+    assert "Quickshell.Services.Pipewire" in content
+    assert "Pipewire.defaultAudioSink" in content
+    assert "Quickshell.Bluetooth" in content
+    assert "nmcli" in content
+    assert "hyprlock" in content
+    assert "systemctl" in content
+    assert "repeat: true" not in content, "QuickSettings must not use repetitive polling timers"
+    assert "Theme.islandSurface" in content
+    assert "Theme.islandSurfaceBorder" in content
+    assert "Theme.textPrimary" in content
+    assert "Theme.textSecondary" in content
+    assert "Theme.accent" in content
+    assert "opacity: 0." not in content, "Must not use cascade opacity on the island container"
+
+    shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")
+    assert "QuickSettings" in shell_qml
+
+    apps_lua = (repo_root / "src" / "hyprland" / "files" / "binds" / "apps.lua").read_text(encoding="utf-8")
+    assert "quicksettings toggle" in apps_lua
+
 
 
 
