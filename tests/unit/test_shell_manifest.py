@@ -57,6 +57,11 @@ def test_theme_has_no_polling_timer():
     assert "Timer" not in theme_qml, "Theme.qml must be event-driven via FileView, without polling Timers"
     assert "FileView" in theme_qml
     assert "watchChanges: true" in theme_qml
+    assert "islandSurface" in theme_qml
+    assert "islandSurfaceBorder" in theme_qml
+    assert "textPrimary" in theme_qml
+    assert "textSecondary" in theme_qml
+    assert "accent" in theme_qml
 
 
 def test_clock_has_single_timer():
@@ -141,6 +146,14 @@ def test_launcher_structure_and_integration():
     assert "repeat: true" not in content, "Launcher must not use repetitive polling timers"
     assert "uwsm" in content
     assert "app" in content
+    assert "islandContainer" in content
+    assert "Behavior on height" in content
+    assert "targetHeight" in content
+    assert "genericName" in content
+    assert "Theme.textPrimary" in content
+    assert "Theme.textSecondary" in content
+    assert "Theme.islandSurface" in content
+    assert "opacity: 0." not in content, "Must not use cascade opacity on the island container"
 
     shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")
     assert "Launcher" in shell_qml
