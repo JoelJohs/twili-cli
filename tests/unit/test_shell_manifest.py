@@ -104,11 +104,22 @@ def test_osd_structure_and_ipc():
     assert "repeat: false" in content
     assert "repeat: true" not in content, "OSD must only use single-shot dismiss timers"
 
+    assert "exclusionMode: ExclusionMode.Ignore" in content
+    assert "PwObjectTracker" in content
+    assert "top: true" in content
+
     shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")
     assert "OSD" in shell_qml
 
+    brightness_sh = (repo_root / "src" / "hyprland" / "files" / "binds" / "brightness.sh")
+    assert brightness_sh.exists()
+    sh_content = brightness_sh.read_text(encoding="utf-8")
+    assert "quickshell ipc call osd showBrightness" in sh_content
+    assert "max_allowed=50" in sh_content
+
     media_lua = (repo_root / "src" / "hyprland" / "files" / "binds" / "media.lua").read_text(encoding="utf-8")
-    assert "quickshell ipc call osd showBrightness" in media_lua
+    assert "brightness.sh" in media_lua
+    assert "-l 1.5" in media_lua
 
 
 def test_notifications_server_and_persistence():
