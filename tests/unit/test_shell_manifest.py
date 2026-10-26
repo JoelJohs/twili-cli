@@ -154,6 +154,11 @@ def test_launcher_structure_and_integration():
     assert "Theme.textSecondary" in content
     assert "Theme.islandSurface" in content
     assert "opacity: 0." not in content, "Must not use cascade opacity on the island container"
+    assert "exclusionMode: ExclusionMode.Ignore" in content
+    assert "WlrLayer.Overlay" in content
+    assert "noDisplay" in content
+    assert "categoriesList" in content
+    assert "onTabPressed" in content
 
     shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")
     assert "Launcher" in shell_qml
