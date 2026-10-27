@@ -316,7 +316,7 @@ def test_dynamic_island_tabbed_dashboard():
     assert "tabIndicator" in content
     assert "Behavior on x" in content
     assert "Behavior on width" in content
-    assert "duration: 180" in content
+    assert "duration: 200" in content
     assert "Easing.OutCubic" in content
 
     # Navigation methods: Wheel and Alt+1..4 shortcuts
@@ -420,6 +420,54 @@ def test_screenshot_script_and_hyprland_binds():
     assert "screenshot.sh full" in sys_lua
     assert "Print" in sys_lua
     assert "SHIFT + Print" in sys_lua
+    assert "screenshot.sh window" in sh_content
+
+
+def test_dashboard_tab2_tools_and_design_system_standardization():
+    repo_root = get_repo_root()
+    di_path = repo_root / "src" / "quickshell" / "files" / "DynamicIsland.qml"
+    qs_path = repo_root / "src" / "quickshell" / "files" / "QuickSettings.qml"
+    ln_path = repo_root / "src" / "quickshell" / "files" / "Launcher.qml"
+    wo_path = repo_root / "src" / "quickshell" / "files" / "WorkspaceOverview.qml"
+    bar_path = repo_root / "src" / "quickshell" / "files" / "Bar.qml"
+
+    di_content = di_path.read_text(encoding="utf-8")
+    qs_content = qs_path.read_text(encoding="utf-8")
+    ln_content = ln_path.read_text(encoding="utf-8")
+    wo_content = wo_path.read_text(encoding="utf-8")
+    bar_content = bar_path.read_text(encoding="utf-8")
+
+    # Tab 2 tools in DynamicIsland
+    assert "cliphist" in di_content
+    assert "clipboardItems" in di_content
+    assert "filteredClipboardItems" in di_content
+    assert "refreshClipboard" in di_content
+    assert "wipeClipboard" in di_content
+    assert "copyClipItem" in di_content
+    assert "hyprsunset" in di_content
+    assert "checkNightLightStatus" in di_content
+    assert "toggleNightLight" in di_content
+    assert "hyprpicker" in di_content
+    assert "screenshot.sh region" in di_content
+    assert "screenshot.sh window" in di_content
+    assert "screenshot.sh full" in di_content
+
+    # Design System: Expanded container radius 18
+    assert "radius: (root.currentState === \"expanded\") ? 18 : 16" in di_content or "radius: 18" in di_content
+    assert "radius: 18" in qs_content
+    assert "radius: 18" in ln_content
+    assert "radius: 18" in wo_content
+
+    # Design System: Idle pills height 32, radius 16 in Bar
+    assert "implicitHeight: 32" in bar_content
+    assert "radius: 16" in bar_content
+
+    # Standard animation duration 200ms
+    assert "duration: 200" in di_content
+    assert "duration: 200" in qs_content
+    assert "duration: 200" in ln_content
+    assert "duration: 200" in wo_content
+
 
 
 
