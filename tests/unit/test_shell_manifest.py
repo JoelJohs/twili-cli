@@ -190,6 +190,7 @@ def test_launcher_structure_and_integration():
     apps_lua = (repo_root / "src" / "hyprland" / "files" / "binds" / "apps.lua").read_text(encoding="utf-8")
     assert "Space" in apps_lua
     assert "quickshell ipc call launcher toggle" in apps_lua
+    assert "backdropArea" in content
 
 
 def test_quicksettings_structure_and_integration():
@@ -202,6 +203,12 @@ def test_quicksettings_structure_and_integration():
     assert "exclusionMode: ExclusionMode.Ignore" in content
     assert "WlrLayer.Overlay" in content
     assert "mask: Region" in content
+    assert "backdropArea" in content
+    assert "activeAccordion" in content
+    assert "toggleAccordion" in content
+    assert "wifiNetworksList" in content
+    assert "rescanWifi" in content
+    assert "scanBluetooth" in content
     assert 'target: "quicksettings"' in content
     assert "function toggle(): void" in content
     assert "Quickshell.Services.Pipewire" in content
@@ -235,6 +242,7 @@ def test_dynamic_island_structure_and_triptych():
     assert "WlrLayer.Overlay" in content
     assert "exclusionMode: ExclusionMode.Ignore" in content
     assert "mask: Region" in content
+    assert "backdropArea" in content
     assert 'target: "dynamicisland"' in content
     assert 'target: "osd"' in content
     assert "NotificationServer" in content
