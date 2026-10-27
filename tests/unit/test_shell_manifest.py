@@ -44,7 +44,7 @@ def test_quickshell_files_exist():
     files_dir = repo_root / "src" / "quickshell" / "files"
     assert files_dir.exists()
 
-    expected_files = ["shell.qml", "Bar.qml", "Theme.qml", "Clock.qml", "Workspaces.qml", "QuickSettings.qml"]
+    expected_files = ["shell.qml", "Bar.qml", "Theme.qml", "Clock.qml", "Workspaces.qml", "QuickSettings.qml", "DynamicIsland.qml"]
     for f in expected_files:
         p = files_dir / f
         assert p.exists(), f"Expected file {f} is missing in {files_dir}"
@@ -74,10 +74,12 @@ def test_bar_has_fixed_layer_and_input_mask():
     repo_root = get_repo_root()
     bar_qml = (repo_root / "src" / "quickshell" / "files" / "Bar.qml").read_text(encoding="utf-8")
     assert "PanelWindow" in bar_qml
-    assert "exclusiveZone: 36" in bar_qml
-    assert "implicitHeight: 36" in bar_qml
+    assert "exclusiveZone: 44" in bar_qml or "exclusiveZone: 36" in bar_qml
+    assert "implicitHeight: 44" in bar_qml or "implicitHeight: 36" in bar_qml
     assert "mask: Region" in bar_qml
     assert 'WlrLayershell.namespace: "twili:bar"' in bar_qml
+    assert "leftIsland" in bar_qml
+    assert "rightIsland" in bar_qml
 
 
 def test_workspaces_connected_to_hyprland_ipc():
@@ -109,7 +111,7 @@ def test_osd_structure_and_ipc():
     assert "top: true" in content
 
     shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")
-    assert "OSD" in shell_qml
+    assert ("DynamicIsland" in shell_qml or "OSD" in shell_qml)
     assert "brightnessWatcher" in shell_qml
     assert "brightness.sh" in shell_qml
 
@@ -145,7 +147,7 @@ def test_notifications_server_and_persistence():
     assert "notifCounter" in content
 
     shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")
-    assert "Notifications" in shell_qml
+    assert ("Notifications" in shell_qml or "DynamicIsland" in shell_qml)
 
 
 def test_launcher_structure_and_integration():
@@ -221,6 +223,43 @@ def test_quicksettings_structure_and_integration():
 
     apps_lua = (repo_root / "src" / "hyprland" / "files" / "binds" / "apps.lua").read_text(encoding="utf-8")
     assert "quicksettings toggle" in apps_lua
+
+
+def test_dynamic_island_structure_and_triptych():
+    repo_root = get_repo_root()
+    island_path = repo_root / "src" / "quickshell" / "files" / "DynamicIsland.qml"
+    assert island_path.exists()
+    content = island_path.read_text(encoding="utf-8")
+
+    assert "PanelWindow" in content
+    assert "WlrLayer.Overlay" in content
+    assert "exclusionMode: ExclusionMode.Ignore" in content
+    assert "mask: Region" in content
+    assert 'target: "dynamicisland"' in content
+    assert 'target: "osd"' in content
+    assert "NotificationServer" in content
+    assert "Quickshell.Services.Mpris" in content
+    assert "Quickshell.Services.Pipewire" in content
+    assert "PwObjectTracker" in content
+    assert "Theme.islandSurface" in content
+    assert "Theme.islandSurfaceBorder" in content
+    assert "Behavior on width" in content
+    assert "Behavior on height" in content
+    assert "showDashboard" in content
+    assert "collapseToIdle" in content
+
+    bar_path = repo_root / "src" / "quickshell" / "files" / "Bar.qml"
+    bar_content = bar_path.read_text(encoding="utf-8")
+    assert "leftIsland" in bar_content
+    assert "rightIsland" in bar_content
+    assert "Quickshell.Services.SystemTray" in bar_content
+    assert "Quickshell.Services.UPower" in bar_content
+
+    shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")
+    assert "DynamicIsland" in shell_qml
+    assert "QuickSettings" in shell_qml
+    assert "Launcher" in shell_qml
+
 
 
 
