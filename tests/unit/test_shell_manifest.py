@@ -396,6 +396,29 @@ def test_workspace_overview_structure_and_integration():
     bar_path = repo_root / "src" / "quickshell" / "files" / "Bar.qml"
     bar_content = bar_path.read_text(encoding="utf-8")
     assert '"workspaceoverview", "toggle"' in bar_content
+    assert "getWindowsForWorkspace" in content
+    assert "new Set" in content
+
+
+def test_screenshot_script_and_hyprland_binds():
+    repo_root = get_repo_root()
+    sh_path = repo_root / "src" / "hyprland" / "files" / "binds" / "screenshot.sh"
+    assert sh_path.exists(), "screenshot.sh must exist"
+    assert sh_path.stat().st_mode & 0o111 != 0, "screenshot.sh must be executable"
+
+    sh_content = sh_path.read_text(encoding="utf-8")
+    assert "slurp" in sh_content
+    assert "grim" in sh_content
+    assert "wl-copy" in sh_content
+    assert "notify-send" in sh_content
+    assert "Screenshots" in sh_content
+    assert "Screenshot_" in sh_content
+
+    sys_lua = (repo_root / "src" / "hyprland" / "files" / "binds" / "system.lua").read_text(encoding="utf-8")
+    assert "screenshot.sh region" in sys_lua
+    assert "screenshot.sh full" in sys_lua
+    assert "PRINT" in sys_lua
+    assert "SHIFT + PRINT" in sys_lua
 
 
 
