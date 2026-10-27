@@ -297,6 +297,7 @@ def test_dynamic_island_structure_and_triptych():
     assert "DynamicIsland" in shell_qml
     assert "QuickSettings" in shell_qml
     assert "Launcher" in shell_qml
+    assert "WorkspaceOverview" in shell_qml
 
 
 def test_dynamic_island_tabbed_dashboard():
@@ -362,6 +363,40 @@ def test_dynamic_island_hardware_monitor_strict_perf_and_metrics():
     assert "power-saver" in content
     assert "balanced" in content
     assert "performance" in content
+
+
+def test_workspace_overview_structure_and_integration():
+    repo_root = get_repo_root()
+    overview_path = repo_root / "src" / "quickshell" / "files" / "WorkspaceOverview.qml"
+    assert overview_path.exists(), "WorkspaceOverview.qml must exist"
+    content = overview_path.read_text(encoding="utf-8")
+
+    assert "WlrLayershell.namespace: \"twili:workspaceoverview\"" in content
+    assert "WlrLayer.Overlay" in content
+    assert "exclusionMode: ExclusionMode.Ignore" in content
+    assert "backdropArea" in content
+    assert 'target: "workspaceoverview"' in content
+    assert "Quickshell.Hyprland" in content
+    assert "Hyprland.workspaces" in content
+    assert "Hyprland.toplevels" in content
+    assert "activeWorkspaces" in content
+    assert "totalWindows" in content
+    assert "windowsForWorkspace" in content
+    assert "changeWorkspace" in content
+    assert "focusWindow" in content
+    assert "repeat: true" not in content, "WorkspaceOverview must not use polling Timers"
+    assert "Theme.islandSurface" in content
+    assert "Theme.islandSurfaceBorder" in content
+    assert "Behavior on implicitHeight" in content
+    assert "Keys.onEscapePressed" in content
+    assert "dynamicIslandRef" in content
+    assert "quickSettingsRef" in content
+    assert "launcherRef" in content
+
+    bar_path = repo_root / "src" / "quickshell" / "files" / "Bar.qml"
+    bar_content = bar_path.read_text(encoding="utf-8")
+    assert '"workspaceoverview", "toggle"' in bar_content
+
 
 
 
