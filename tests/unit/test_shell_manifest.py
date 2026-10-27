@@ -413,12 +413,13 @@ def test_screenshot_script_and_hyprland_binds():
     assert "notify-send" in sh_content
     assert "Screenshots" in sh_content
     assert "Screenshot_" in sh_content
+    assert "flock" in sh_content
 
     sys_lua = (repo_root / "src" / "hyprland" / "files" / "binds" / "system.lua").read_text(encoding="utf-8")
     assert "screenshot.sh region" in sys_lua
     assert "screenshot.sh full" in sys_lua
-    assert "PRINT" in sys_lua
-    assert "SHIFT + PRINT" in sys_lua
+    assert "Print" in sys_lua
+    assert "SHIFT + Print" in sys_lua
 
 
 
