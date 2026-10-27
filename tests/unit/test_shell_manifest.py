@@ -86,26 +86,23 @@ def test_workspaces_connected_to_hyprland_ipc():
     repo_root = get_repo_root()
     ws_qml = (repo_root / "src" / "quickshell" / "files" / "Workspaces.qml").read_text(encoding="utf-8")
     assert "Quickshell.Hyprland" in ws_qml
+    assert "Quickshell.Wayland" in ws_qml
     assert "Hyprland.monitorFor" in ws_qml
-    assert 'Hyprland.dispatch("workspace "' in ws_qml
+    assert "ToplevelManager.activeToplevel" in ws_qml
     assert "Timer" not in ws_qml, "Workspaces.qml must not use polling Timers"
-    assert "model: 9" in ws_qml
-    assert "hasWindows" in ws_qml
-    assert "wsObj.windows > 0" in ws_qml
-    assert "(wsId <= 5) || isActive || hasWindows" in ws_qml
+    assert "model: 9" not in ws_qml, "Workspaces must not use repeater dots/markers"
+    assert "Workspace " in ws_qml
+    assert "activeAppName" in ws_qml
     assert 'Hyprland.dispatch("workspace +1")' in ws_qml
     assert 'Hyprland.dispatch("workspace -1")' in ws_qml
-    assert "implicitWidth: isActive ? 32 : (hasWindows ? 26 : 22)" in ws_qml
-    assert "implicitHeight: 24" in ws_qml
-    assert "wsPill" in ws_qml
 
     bar_qml = (repo_root / "src" / "quickshell" / "files" / "Bar.qml").read_text(encoding="utf-8")
-    assert "model: 9" in bar_qml
-    assert "hasWindows" in bar_qml
-    assert "wsObj.windows > 0" in bar_qml
-    assert "(wsId <= 5) || isActive || hasWindows" in bar_qml
-    assert "implicitWidth: isActive ? 32 : (hasWindows ? 26 : 22)" in bar_qml
-    assert "implicitHeight: 24" in bar_qml
+    assert "Quickshell.Hyprland" in bar_qml
+    assert "Quickshell.Wayland" in bar_qml
+    assert "ToplevelManager.activeToplevel" in bar_qml
+    assert "model: 9" not in bar_qml, "Bar workspaces must not use repeater dots/markers"
+    assert "Workspace " in bar_qml
+    assert "activeAppName" in bar_qml
     assert "wsPill" in bar_qml
     assert 'Hyprland.dispatch("workspace +1")' in bar_qml
     assert 'Hyprland.dispatch("workspace -1")' in bar_qml
