@@ -110,12 +110,17 @@ def test_osd_structure_and_ipc():
 
     shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")
     assert "OSD" in shell_qml
+    assert "brightnessWatcher" in shell_qml
+    assert "brightness.sh" in shell_qml
 
     brightness_sh = (repo_root / "src" / "hyprland" / "files" / "binds" / "brightness.sh")
     assert brightness_sh.exists()
     sh_content = brightness_sh.read_text(encoding="utf-8")
     assert "quickshell ipc call osd showBrightness" in sh_content
     assert "max_allowed=50" in sh_content
+    assert "watch)" in sh_content
+    assert "sync)" in sh_content
+    assert "udevadm monitor" in sh_content
 
     media_lua = (repo_root / "src" / "hyprland" / "files" / "binds" / "media.lua").read_text(encoding="utf-8")
     assert "brightness.sh" in media_lua
