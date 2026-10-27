@@ -89,6 +89,21 @@ def test_workspaces_connected_to_hyprland_ipc():
     assert "Hyprland.monitorFor" in ws_qml
     assert 'Hyprland.dispatch("workspace "' in ws_qml
     assert "Timer" not in ws_qml, "Workspaces.qml must not use polling Timers"
+    assert "model: 9" in ws_qml
+    assert "hasWindows" in ws_qml
+    assert "wsObj.windows > 0" in ws_qml
+    assert "(wsId <= 5) || isActive || hasWindows" in ws_qml
+    assert 'Hyprland.dispatch("workspace +1")' in ws_qml
+    assert 'Hyprland.dispatch("workspace -1")' in ws_qml
+
+    bar_qml = (repo_root / "src" / "quickshell" / "files" / "Bar.qml").read_text(encoding="utf-8")
+    assert "model: 9" in bar_qml
+    assert "hasWindows" in bar_qml
+    assert "wsObj.windows > 0" in bar_qml
+    assert "(wsId <= 5) || isActive || hasWindows" in bar_qml
+    assert 'implicitWidth: isActive ? 24 : (hasWindows ? 8 : 4)' in bar_qml
+    assert 'Hyprland.dispatch("workspace +1")' in bar_qml
+    assert 'Hyprland.dispatch("workspace -1")' in bar_qml
 
 
 def test_osd_structure_and_ipc():
