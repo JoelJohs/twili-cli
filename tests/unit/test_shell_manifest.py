@@ -269,6 +269,72 @@ def test_dynamic_island_structure_and_triptych():
     assert "Launcher" in shell_qml
 
 
+def test_dynamic_island_tabbed_dashboard():
+    repo_root = get_repo_root()
+    island_path = repo_root / "src" / "quickshell" / "files" / "DynamicIsland.qml"
+    content = island_path.read_text(encoding="utf-8")
+
+    # 4-tab system
+    assert "property int selectedDashboardTab: 0" in content
+    assert '"Resumen"' in content
+    assert '"Rendimiento"' in content
+    assert '"Herramientas"' in content
+    assert '"Historial"' in content
+
+    # Animated active tab indicator
+    assert "tabIndicator" in content
+    assert "Behavior on x" in content
+    assert "Behavior on width" in content
+    assert "duration: 180" in content
+    assert "Easing.OutCubic" in content
+
+    # Navigation methods: Wheel and Alt+1..4 shortcuts
+    assert "wheel.angleDelta.y" in content
+    assert "selectedDashboardTab = Math.min" in content
+    assert "selectedDashboardTab = Math.max" in content
+    assert "Qt.AltModifier" in content
+    assert "Qt.Key_1" in content
+    assert "Qt.Key_2" in content
+    assert "Qt.Key_3" in content
+    assert "Qt.Key_4" in content
+
+
+def test_dynamic_island_hardware_monitor_strict_perf_and_metrics():
+    repo_root = get_repo_root()
+    island_path = repo_root / "src" / "quickshell" / "files" / "DynamicIsland.qml"
+    content = island_path.read_text(encoding="utf-8")
+
+    # Strict performance condition: 0.0% CPU when not expanded or on another tab
+    assert 'readonly property bool isHwMonitorActive: (root.currentState === "expanded") && (root.selectedDashboardTab === 1)' in content
+    assert "running: root.isHwMonitorActive" in content
+    assert "interval: 1800" in content
+
+    # Hardware stats script exists and is executable
+    script_path = repo_root / "src" / "quickshell" / "files" / "scripts" / "hw_stats.sh"
+    assert script_path.exists(), "hw_stats.sh script must exist"
+    assert script_path.stat().st_mode & 0o111 != 0, "hw_stats.sh must be executable"
+
+    # Hardware monitor metrics & bindings
+    assert "hwCpuUsage" in content
+    assert "hwCpuTemp" in content
+    assert "hwCpuFreq" in content
+    assert "hwMemTotal" in content
+    assert "hwMemUsed" in content
+    assert "hwSwapTotal" in content
+    assert "hwSwapUsed" in content
+    assert "hwRxRate" in content
+    assert "hwTxRate" in content
+    assert "hwDisks" in content
+    assert "hwProcs" in content
+    assert "hwProfile" in content
+    assert "setPowerProfile" in content
+    assert "powerprofilesctl" in content
+    assert "power-saver" in content
+    assert "balanced" in content
+    assert "performance" in content
+
+
+
 
 
 
