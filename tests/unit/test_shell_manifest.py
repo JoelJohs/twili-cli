@@ -93,6 +93,7 @@ def test_workspaces_connected_to_hyprland_ipc():
     assert "model: 9" not in ws_qml, "Workspaces must not use repeater dots/markers"
     assert "Workspace " in ws_qml
     assert "activeAppName" in ws_qml
+    assert '"desktop"' in ws_qml
     assert 'Hyprland.dispatch("workspace +1")' in ws_qml
     assert 'Hyprland.dispatch("workspace -1")' in ws_qml
 
@@ -103,6 +104,7 @@ def test_workspaces_connected_to_hyprland_ipc():
     assert "model: 9" not in bar_qml, "Bar workspaces must not use repeater dots/markers"
     assert "Workspace " in bar_qml
     assert "activeAppName" in bar_qml
+    assert '"desktop"' in bar_qml
     assert "wsPill" in bar_qml
     assert 'Hyprland.dispatch("workspace +1")' in bar_qml
     assert 'Hyprland.dispatch("workspace -1")' in bar_qml
