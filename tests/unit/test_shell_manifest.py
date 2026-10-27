@@ -305,12 +305,14 @@ def test_dynamic_island_tabbed_dashboard():
     island_path = repo_root / "src" / "quickshell" / "files" / "DynamicIsland.qml"
     content = island_path.read_text(encoding="utf-8")
 
-    # 4-tab system
+    # 5-tab system
     assert "property int selectedDashboardTab: 0" in content
     assert '"Resumen"' in content
+    assert '"Calendario"' in content
     assert '"Rendimiento"' in content
     assert '"Herramientas"' in content
     assert '"Historial"' in content
+    assert "calendar_events.json" in content
 
     # Animated active tab indicator
     assert "tabIndicator" in content
@@ -319,7 +321,7 @@ def test_dynamic_island_tabbed_dashboard():
     assert "duration: 200" in content
     assert "Easing.OutCubic" in content
 
-    # Navigation methods: Wheel and Alt+1..4 shortcuts
+    # Navigation methods: Wheel and Alt+1..5 shortcuts
     assert "wheel.angleDelta.y" in content
     assert "selectedDashboardTab = Math.min" in content
     assert "selectedDashboardTab = Math.max" in content
@@ -328,6 +330,7 @@ def test_dynamic_island_tabbed_dashboard():
     assert "Qt.Key_2" in content
     assert "Qt.Key_3" in content
     assert "Qt.Key_4" in content
+    assert "Qt.Key_5" in content
 
 
 def test_dynamic_island_hardware_monitor_strict_perf_and_metrics():
@@ -336,7 +339,7 @@ def test_dynamic_island_hardware_monitor_strict_perf_and_metrics():
     content = island_path.read_text(encoding="utf-8")
 
     # Strict performance condition: 0.0% CPU when not expanded or on another tab
-    assert 'readonly property bool isHwMonitorActive: (root.currentState === "expanded") && (root.selectedDashboardTab === 1)' in content
+    assert 'readonly property bool isHwMonitorActive: (root.currentState === "expanded") && (root.selectedDashboardTab === 2)' in content
     assert "running: root.isHwMonitorActive" in content
     assert "interval: 1800" in content
 
