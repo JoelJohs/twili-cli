@@ -247,6 +247,11 @@ def test_quicksettings_structure_and_integration():
     assert "Theme.textSecondary" in content
     assert "Theme.accent" in content
     assert "opacity: 0." not in content, "Must not use cascade opacity on the island container"
+    assert "anchors.topMargin: 6" in content
+    assert "anchors.rightMargin: 12" in content
+    assert "Behavior on width" in content
+    assert "Behavior on height" in content
+    assert "isExpanded" in content
 
     shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")
     assert "QuickSettings" in shell_qml
@@ -305,14 +310,26 @@ def test_dynamic_island_tabbed_dashboard():
     island_path = repo_root / "src" / "quickshell" / "files" / "DynamicIsland.qml"
     content = island_path.read_text(encoding="utf-8")
 
-    # 5-tab system
+    # 5-tab system (Tab 0 renamed to Dashboard)
     assert "property int selectedDashboardTab: 0" in content
-    assert '"Resumen"' in content
+    assert ('"Dashboard"' in content or '"Resumen"' in content)
     assert '"Calendario"' in content
     assert '"Rendimiento"' in content
     assert '"Herramientas"' in content
     assert '"Historial"' in content
     assert "calendar_events.json" in content
+
+    # Caelestia Bento Grid components
+    assert "weather.sh" in content
+    assert "weatherProc" in content
+    assert "weatherTemp" in content
+    assert "uptimeProc" in content
+    assert "hostUptime" in content
+    assert "bentoCalendarCard" in content
+    assert "radialProgressCanvas" in content
+    assert "vinylDisk" in content
+    assert "leftPaw" in content
+    assert "rightPaw" in content
 
     # Animated active tab indicator
     assert "tabIndicator" in content
@@ -391,6 +408,11 @@ def test_workspace_overview_structure_and_integration():
     assert "Theme.islandSurface" in content
     assert "Theme.islandSurfaceBorder" in content
     assert "Behavior on implicitHeight" in content
+    assert "anchors.topMargin: 6" in content
+    assert "anchors.leftMargin: 12" in content
+    assert "Behavior on width" in content
+    assert "Behavior on height" in content
+    assert "isExpanded" in content
     assert "Keys.onEscapePressed" in content
     assert "dynamicIslandRef" in content
     assert "quickSettingsRef" in content
@@ -457,9 +479,9 @@ def test_dashboard_tab2_tools_and_design_system_standardization():
 
     # Design System: Expanded container radius 18
     assert "radius: (root.currentState === \"expanded\") ? 18 : 16" in di_content or "radius: 18" in di_content
-    assert "radius: 18" in qs_content
+    assert ("radius: 18" in qs_content or "radius: root.isExpanded ? 18 : 16" in qs_content)
     assert "radius: 18" in ln_content
-    assert "radius: 18" in wo_content
+    assert ("radius: 18" in wo_content or "radius: root.isExpanded ? 18 : 16" in wo_content)
 
     # Design System: Idle pills height 32, radius 16 in Bar
     assert "implicitHeight: 32" in bar_content
