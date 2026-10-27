@@ -95,13 +95,18 @@ def test_workspaces_connected_to_hyprland_ipc():
     assert "(wsId <= 5) || isActive || hasWindows" in ws_qml
     assert 'Hyprland.dispatch("workspace +1")' in ws_qml
     assert 'Hyprland.dispatch("workspace -1")' in ws_qml
+    assert "implicitWidth: isActive ? 32 : (hasWindows ? 26 : 22)" in ws_qml
+    assert "implicitHeight: 24" in ws_qml
+    assert "wsPill" in ws_qml
 
     bar_qml = (repo_root / "src" / "quickshell" / "files" / "Bar.qml").read_text(encoding="utf-8")
     assert "model: 9" in bar_qml
     assert "hasWindows" in bar_qml
     assert "wsObj.windows > 0" in bar_qml
     assert "(wsId <= 5) || isActive || hasWindows" in bar_qml
-    assert 'implicitWidth: isActive ? 24 : (hasWindows ? 8 : 4)' in bar_qml
+    assert "implicitWidth: isActive ? 32 : (hasWindows ? 26 : 22)" in bar_qml
+    assert "implicitHeight: 24" in bar_qml
+    assert "wsPill" in bar_qml
     assert 'Hyprland.dispatch("workspace +1")' in bar_qml
     assert 'Hyprland.dispatch("workspace -1")' in bar_qml
 
@@ -160,6 +165,10 @@ def test_notifications_server_and_persistence():
     assert "mv -f" in content
     assert "uniqueId" in content
     assert "notifCounter" in content
+    assert "toastActions" in content
+    assert "wl-copy" in content
+    assert "toastHover" in content
+    assert "dismissTimer.stop()" in content
 
     shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")
     assert ("Notifications" in shell_qml or "DynamicIsland" in shell_qml)
@@ -270,6 +279,13 @@ def test_dynamic_island_structure_and_triptych():
     assert "Behavior on height" in content
     assert "showDashboard" in content
     assert "collapseToIdle" in content
+    assert "isMediaPlaying" in content
+    assert "timerSecondsLeft" in content
+    assert "isTimerRunning" in content
+    assert "isTimerUrgent" in content
+    assert "toastActions" in content
+    assert "toastHover" in content
+    assert "wl-copy" in content
 
     bar_path = repo_root / "src" / "quickshell" / "files" / "Bar.qml"
     bar_content = bar_path.read_text(encoding="utf-8")
