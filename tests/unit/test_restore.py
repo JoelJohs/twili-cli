@@ -435,70 +435,74 @@ def test_restore_logging_on_target_failure(mock_log, tmp_path: Path):
 from twili.modules.restore import handle_privileged_command
 
 
-@patch("twili.modules.restore.Confirm.ask")
-@patch("twili.modules.restore.verify_confirmed")
-def test_handle_privileged_command_missing_sudo_retry_success(mock_verify, mock_ask, capsys):
+@patch("twili.core.privileged.run_interactive_command", return_value=0)
+@patch("twili.core.privileged.verify_confirmed")
+def test_handle_privileged_command_success(mock_verify, mock_interactive, capsys):
     priv_cmd = PrivilegedCommand(
         cmd=["sudo", "btrfs", "subvolume", "set-default", "/.snapshots/snap1"],
         reason="Restaurar snapshot",
     )
-    # Primera verificación: faltan credenciales; segunda: éxito tras sudo -v
-    mock_verify.side_effect = [
-        SudoAuthenticationRequiredError("Faltan credenciales de sudo en esta terminal. Ejecuta 'sudo -v' aquí y confirma de nuevo."),
-        (True, "Verificación exitosa: efecto real detectado"),
-    ]
-    # Usuario confirma ejecución y luego confirma que ya ejecutó sudo -v
-    mock_ask.side_effect = [True, True]
+    mock_verify.return_value = (True, "Verificación exitosa: efecto real detectado")
 
     success = handle_privileged_command(priv_cmd)
     assert success is True
-    assert mock_verify.call_count == 2
-    assert mock_ask.call_count == 2
+    mock_interactive.assert_called_once_with(priv_cmd.cmd)
+    assert mock_verify.call_count == 1
     captured = capsys.readouterr()
-    assert "Faltan credenciales de sudo en esta terminal" in captured.out
-    assert "sudo -v" in captured.out
+    assert "✓" in captured.out
 
 
-@patch("twili.modules.restore.Confirm.ask")
-@patch("twili.modules.restore.verify_confirmed")
-def test_handle_privileged_command_missing_sudo_retry_declined(mock_verify, mock_ask, capsys):
+@patch("twili.core.privileged.run_interactive_command", return_value=1)
+@patch("twili.core.privileged.verify_confirmed")
+def test_handle_privileged_command_interactive_declined(mock_verify, mock_interactive, capsys):
     priv_cmd = PrivilegedCommand(
         cmd=["sudo", "btrfs", "subvolume", "set-default", "/.snapshots/snap1"],
         reason="Restaurar snapshot",
     )
-    mock_verify.side_effect = SudoAuthenticationRequiredError(
-        "Faltan credenciales de sudo en esta terminal. Ejecuta 'sudo -v' aquí y confirma de nuevo."
-    )
-    # Usuario confirma ejecución pero declina reintentar
-    mock_ask.side_effect = [True, False]
 
     success = handle_privileged_command(priv_cmd)
     assert success is False
-    assert mock_verify.call_count == 1
-    assert mock_ask.call_count == 2
+    mock_interactive.assert_called_once_with(priv_cmd.cmd)
+    assert mock_verify.call_count == 0
     captured = capsys.readouterr()
-    assert "cancelada" in captured.out.lower()
+    assert "falló o fue cancelada" in captured.out.lower()
 
 
-@patch("twili.modules.restore.Confirm.ask")
-@patch("twili.modules.restore.verify_confirmed")
-def test_handle_privileged_command_effect_not_detected_fails_without_retry(mock_verify, mock_ask, capsys):
+@patch("twili.core.privileged.run_interactive_command", return_value=0)
+@patch("twili.core.privileged.verify_confirmed")
+def test_handle_privileged_command_effect_not_detected_fails(mock_verify, mock_interactive, capsys):
     priv_cmd = PrivilegedCommand(
         cmd=["sudo", "btrfs", "subvolume", "set-default", "/.snapshots/snap1"],
         reason="Restaurar snapshot",
     )
-    # Efecto no detectado (mismatch)
     mock_verify.return_value = (False, "La verificación falló: el efecto esperado no se detectó tras la ejecución")
-    # Usuario confirma ejecución
-    mock_ask.return_value = True
 
     success = handle_privileged_command(priv_cmd)
     assert success is False
+    mock_interactive.assert_called_once_with(priv_cmd.cmd)
     assert mock_verify.call_count == 1
-    # Solo una pregunta (confirmación inicial), no se pregunta reintento de sudo
-    assert mock_ask.call_count == 1
     captured = capsys.readouterr()
     assert "Fallo en verificación" in captured.out
+
+
+def test_restore_uses_interactive_privileged_execution(tmp_path: Path):
+    from twili.modules.restore import execute_restore
+
+    snapshots_dir = tmp_path / ".snapshots"
+    snapshots_dir.mkdir()
+    s = snapshots_dir / "target_snapshot"
+    s.mkdir()
+
+    with patch("twili.core.privileged.run_interactive_command", return_value=0) as mock_interactive, \
+         patch("twili.core.privileged.verify_confirmed", return_value=(True, "Success")):
+        code = execute_restore(
+            snapshot_id="target_snapshot",
+            base_path=snapshots_dir,
+            confirm_fn=lambda prompt: True,
+        )
+        assert code == 0
+        assert mock_interactive.call_count >= 1
+
 
 
 

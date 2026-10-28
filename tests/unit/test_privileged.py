@@ -119,3 +119,39 @@ def test_t030a_confirmed_execution_with_failing_verify_reports_failure():
     assert success is False
     assert "verificación" in msg.lower() or "verification" in msg.lower()
     mock_verify.assert_called_once()
+
+
+def test_handle_privileged_command_interactive_execution_success():
+    from twili.core.privileged import handle_privileged_command
+
+    mock_verify = MagicMock(return_value=True)
+    priv_cmd = PrivilegedCommand(
+        cmd=["sudo", "pacman", "-S", "demo"],
+        reason="Instalar demo",
+        verify=mock_verify,
+    )
+
+    with patch("twili.core.privileged.run_interactive_command", return_value=0) as mock_interactive:
+        result = handle_privileged_command(priv_cmd)
+        assert result is True
+        mock_interactive.assert_called_once_with(["sudo", "pacman", "-S", "demo"])
+        mock_verify.assert_called_once()
+
+
+def test_handle_privileged_command_interactive_execution_failure_aborts():
+    from twili.core.privileged import handle_privileged_command
+
+    mock_verify = MagicMock(return_value=True)
+    priv_cmd = PrivilegedCommand(
+        cmd=["sudo", "pacman", "-S", "demo"],
+        reason="Instalar demo",
+        verify=mock_verify,
+    )
+
+    with patch("twili.core.privileged.run_interactive_command", return_value=1) as mock_interactive:
+        result = handle_privileged_command(priv_cmd)
+        assert result is False
+        mock_interactive.assert_called_once_with(["sudo", "pacman", "-S", "demo"])
+        mock_verify.assert_not_called()
+
+

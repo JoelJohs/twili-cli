@@ -27,8 +27,8 @@ def test_install_command_no_privileged_needed(
 
 @patch("twili.cli.parse_manifest")
 @patch("twili.cli.install_packages")
-@patch("twili.cli.verify_confirmed")
-@patch("twili.cli.run_interactive_command", return_value=0)
+@patch("twili.core.privileged.verify_confirmed")
+@patch("twili.core.privileged.run_interactive_command", return_value=0)
 @patch("twili.cli.apply_dotfiles")
 @patch("twili.cli.apply_services", return_value=True)
 @patch("twili.cli.Path.exists", return_value=True)
@@ -59,8 +59,8 @@ def test_install_command_privileged_confirmed_success(
 
 @patch("twili.cli.parse_manifest")
 @patch("twili.cli.install_packages")
-@patch("twili.cli.verify_confirmed")
-@patch("twili.cli.run_interactive_command", return_value=1)
+@patch("twili.core.privileged.verify_confirmed")
+@patch("twili.core.privileged.run_interactive_command", return_value=1)
 @patch("twili.cli.Path.exists", return_value=True)
 def test_install_command_privileged_declined(
     mock_exists, mock_interactive, mock_verify, mock_install, mock_parse
@@ -80,8 +80,8 @@ def test_install_command_privileged_declined(
 
 @patch("twili.cli.parse_manifest")
 @patch("twili.cli.install_packages")
-@patch("twili.cli.verify_confirmed")
-@patch("twili.cli.run_interactive_command", return_value=0)
+@patch("twili.core.privileged.verify_confirmed")
+@patch("twili.core.privileged.run_interactive_command", return_value=0)
 @patch("twili.cli.Path.exists", return_value=True)
 def test_install_command_privileged_execution_failed(
     mock_exists, mock_interactive, mock_verify, mock_install, mock_parse
@@ -119,8 +119,8 @@ from twili.core.config import Manifest
 
 @patch("twili.cli.compute_delta")
 @patch("twili.cli.create_snapshot")
-@patch("twili.cli.verify_confirmed")
-@patch("twili.cli.run_interactive_command", return_value=0)
+@patch("twili.core.privileged.verify_confirmed")
+@patch("twili.core.privileged.run_interactive_command", return_value=0)
 def test_update_command_flow(mock_interactive, mock_verify, mock_create, mock_delta):
     delta_mock = MagicMock()
     delta_mock.has_changes.return_value = True
@@ -147,8 +147,8 @@ def test_update_command_flow(mock_interactive, mock_verify, mock_create, mock_de
 
 
 @patch("twili.cli.create_snapshot")
-@patch("twili.cli.verify_confirmed")
-@patch("twili.cli.run_interactive_command", return_value=0)
+@patch("twili.core.privileged.verify_confirmed")
+@patch("twili.core.privileged.run_interactive_command", return_value=0)
 def test_backup_command_flow(mock_interactive, mock_verify, mock_create):
     priv_cmd = PrivilegedCommand(
         cmd=["sudo", "btrfs", "subvolume", "snapshot", "/", "/.snapshots/manual_backup"],
