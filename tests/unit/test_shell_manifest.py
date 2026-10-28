@@ -44,7 +44,7 @@ def test_quickshell_files_exist():
     files_dir = repo_root / "src" / "quickshell" / "files"
     assert files_dir.exists()
 
-    expected_files = ["shell.qml", "Bar.qml", "Theme.qml", "Clock.qml", "Workspaces.qml", "QuickSettings.qml", "DynamicIsland.qml"]
+    expected_files = ["shell.qml", "Bar.qml", "Theme.qml", "Clock.qml", "Workspaces.qml", "QuickSettings.qml", "DynamicIsland.qml", "SettingsWindow.qml"]
     for f in expected_files:
         p = files_dir / f
         assert p.exists(), f"Expected file {f} is missing in {files_dir}"
@@ -545,6 +545,45 @@ def test_hyprlock_configuration_and_integration():
     assert 'CONFIG.keys.mainMod .. " + L"' in sys_lua
     assert 'CONFIG.keys.mainMod .. " + SHIFT + L"' in sys_lua
     assert "hyprlock" in sys_lua
+
+
+def test_settings_window_structure_and_integration():
+    repo_root = get_repo_root()
+    settings_path = repo_root / "src" / "quickshell" / "files" / "SettingsWindow.qml"
+    assert settings_path.exists(), "SettingsWindow.qml must exist in src/quickshell/files/"
+    content = settings_path.read_text(encoding="utf-8")
+
+    assert "PanelWindow" in content
+    assert "exclusionMode: ExclusionMode.Ignore" in content
+    assert "WlrLayer.Overlay" in content
+    assert "mask: Region" in content
+    assert "backdropArea" in content
+    assert 'target: "settings"' in content
+    assert "function toggle(): void" in content
+    assert "function show(): void" in content
+    assert "function hide(): void" in content
+
+    # CLI actions without touching code
+    assert '"twili", "theme", "mode"' in content or "twili theme mode" in content
+    assert '"twili", "theme", "preset"' in content or "twili theme preset" in content
+    assert "skwd" in content and "wall" in content
+    assert "twili" in content and "doctor" in content
+
+    # Aesthetic tokens and zero polling
+    assert "Theme.islandSurface" in content
+    assert "Theme.islandSurfaceBorder" in content
+    assert "Theme.textPrimary" in content
+    assert "Theme.accent" in content
+    assert "repeat: true" not in content, "SettingsWindow must not use repetitive polling timers"
+
+    # Integration in shell.qml and hyprland binds
+    shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")
+    assert "SettingsWindow" in shell_qml
+    assert "settingsOverlay" in shell_qml
+
+    apps_lua = (repo_root / "src" / "hyprland" / "files" / "binds" / "apps.lua").read_text(encoding="utf-8")
+    assert "quickshell ipc call settings toggle" in apps_lua
+
 
 
 
