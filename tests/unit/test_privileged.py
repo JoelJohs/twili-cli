@@ -155,3 +155,54 @@ def test_handle_privileged_command_interactive_execution_failure_aborts():
         mock_verify.assert_not_called()
 
 
+def test_ensure_sudo_session_success():
+    from twili.core.privileged import ensure_sudo_session
+
+    with patch("twili.core.privileged.run_interactive_command", return_value=0) as mock_run:
+        assert ensure_sudo_session() is True
+        mock_run.assert_called_once_with(["sudo", "-v"])
+
+
+def test_ensure_sudo_session_failure():
+    from twili.core.privileged import ensure_sudo_session
+
+    with patch("twili.core.privileged.run_interactive_command", return_value=1) as mock_run:
+        assert ensure_sudo_session() is False
+        mock_run.assert_called_once_with(["sudo", "-v"])
+
+
+def test_execute_privileged_step_success():
+    from twili.core.privileged import execute_privileged_step
+
+    mock_verify = MagicMock(return_value=True)
+    priv_cmd = PrivilegedCommand(
+        cmd=["sudo", "pacman", "-S", "pkg"],
+        reason="Instalando pkg",
+        verify=mock_verify,
+    )
+
+    with patch("twili.core.privileged.run_interactive_command", return_value=0) as mock_run:
+        ok = execute_privileged_step("Sincronizando paquetes", priv_cmd)
+        assert ok is True
+        mock_run.assert_called_once_with(priv_cmd.cmd)
+        mock_verify.assert_called_once()
+
+
+def test_execute_privileged_step_failure():
+    from twili.core.privileged import execute_privileged_step
+
+    mock_verify = MagicMock(return_value=True)
+    priv_cmd = PrivilegedCommand(
+        cmd=["sudo", "pacman", "-S", "pkg"],
+        reason="Instalando pkg",
+        verify=mock_verify,
+    )
+
+    with patch("twili.core.privileged.run_interactive_command", return_value=1) as mock_run:
+        ok = execute_privileged_step("Sincronizando paquetes", priv_cmd)
+        assert ok is False
+        mock_run.assert_called_once_with(priv_cmd.cmd)
+        mock_verify.assert_not_called()
+
+
+

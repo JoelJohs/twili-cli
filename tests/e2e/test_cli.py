@@ -51,7 +51,8 @@ def test_install_command_privileged_confirmed_success(
 
     result = runner.invoke(app, ["install"])
     assert result.exit_code == 0
-    mock_interactive.assert_called_once_with(priv_cmd.cmd)
+    mock_interactive.assert_any_call(["sudo", "-v"])
+    mock_interactive.assert_any_call(priv_cmd.cmd)
     mock_verify.assert_called_once_with(priv_cmd)
     mock_dotfiles.assert_called_once()
     mock_services.assert_called_once()
@@ -74,14 +75,14 @@ def test_install_command_privileged_declined(
 
     result = runner.invoke(app, ["install"])
     assert result.exit_code != 0
-    mock_interactive.assert_called_once_with(priv_cmd.cmd)
+    mock_interactive.assert_called_once_with(["sudo", "-v"])
     mock_verify.assert_not_called()
 
 
 @patch("twili.cli.parse_manifest")
 @patch("twili.cli.install_packages")
 @patch("twili.core.privileged.verify_confirmed")
-@patch("twili.core.privileged.run_interactive_command", return_value=0)
+@patch("twili.core.privileged.run_interactive_command")
 @patch("twili.cli.Path.exists", return_value=True)
 def test_install_command_privileged_execution_failed(
     mock_exists, mock_interactive, mock_verify, mock_install, mock_parse
@@ -92,12 +93,13 @@ def test_install_command_privileged_execution_failed(
         verify=lambda: True,
     )
     mock_install.return_value = [priv_cmd]
-    mock_verify.return_value = (False, "Verification failed")
+    mock_interactive.side_effect = [0, 1]  # sudo -v succeeds, pacman fails
 
     result = runner.invoke(app, ["install"])
     assert result.exit_code != 0
-    mock_interactive.assert_called_once_with(priv_cmd.cmd)
-    mock_verify.assert_called_once_with(priv_cmd)
+    mock_interactive.assert_any_call(["sudo", "-v"])
+    mock_interactive.assert_any_call(priv_cmd.cmd)
+    mock_verify.assert_not_called()
 
 
 @patch("twili.cli.parse_manifest")
@@ -133,16 +135,18 @@ def test_update_command_flow(mock_interactive, mock_verify, mock_create, mock_de
     mock_delta.return_value = delta_mock
 
     priv_cmd = PrivilegedCommand(
-        cmd=["sudo", "btrfs", "subvolume", "snapshot", "/", "/.snapshots/pre_update"],
+        cmd=["sudo", "btrfs", "subvolume", "snapshot", "/", "/.snapshots/pre_update_test"],
         reason="Crear snapshot",
+        verify=lambda: True,
     )
     mock_create.return_value = priv_cmd
     mock_verify.return_value = (True, "Snapshot created")
 
     result = runner.invoke(app, ["update"])
     assert result.exit_code == 0
-    mock_create.assert_called_once_with("pre_update")
-    mock_interactive.assert_called_once_with(priv_cmd.cmd)
+    mock_create.assert_called_once_with()
+    mock_interactive.assert_any_call(["sudo", "-v"])
+    mock_interactive.assert_any_call(priv_cmd.cmd)
     mock_verify.assert_called_once_with(priv_cmd)
 
 
@@ -153,6 +157,7 @@ def test_backup_command_flow(mock_interactive, mock_verify, mock_create):
     priv_cmd = PrivilegedCommand(
         cmd=["sudo", "btrfs", "subvolume", "snapshot", "/", "/.snapshots/manual_backup"],
         reason="Crear snapshot",
+        verify=lambda: True,
     )
     mock_create.return_value = priv_cmd
     mock_verify.return_value = (True, "Snapshot created")

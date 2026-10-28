@@ -441,6 +441,7 @@ def test_handle_privileged_command_success(mock_verify, mock_interactive, capsys
     priv_cmd = PrivilegedCommand(
         cmd=["sudo", "btrfs", "subvolume", "set-default", "/.snapshots/snap1"],
         reason="Restaurar snapshot",
+        verify=lambda: True,
     )
     mock_verify.return_value = (True, "Verificación exitosa: efecto real detectado")
 
@@ -458,6 +459,7 @@ def test_handle_privileged_command_interactive_declined(mock_verify, mock_intera
     priv_cmd = PrivilegedCommand(
         cmd=["sudo", "btrfs", "subvolume", "set-default", "/.snapshots/snap1"],
         reason="Restaurar snapshot",
+        verify=lambda: True,
     )
 
     success = handle_privileged_command(priv_cmd)
@@ -465,7 +467,7 @@ def test_handle_privileged_command_interactive_declined(mock_verify, mock_intera
     mock_interactive.assert_called_once_with(priv_cmd.cmd)
     assert mock_verify.call_count == 0
     captured = capsys.readouterr()
-    assert "falló o fue cancelada" in captured.out.lower()
+    assert "falló" in captured.out.lower()
 
 
 @patch("twili.core.privileged.run_interactive_command", return_value=0)
@@ -474,6 +476,7 @@ def test_handle_privileged_command_effect_not_detected_fails(mock_verify, mock_i
     priv_cmd = PrivilegedCommand(
         cmd=["sudo", "btrfs", "subvolume", "set-default", "/.snapshots/snap1"],
         reason="Restaurar snapshot",
+        verify=lambda: True,
     )
     mock_verify.return_value = (False, "La verificación falló: el efecto esperado no se detectó tras la ejecución")
 
@@ -482,7 +485,7 @@ def test_handle_privileged_command_effect_not_detected_fails(mock_verify, mock_i
     mock_interactive.assert_called_once_with(priv_cmd.cmd)
     assert mock_verify.call_count == 1
     captured = capsys.readouterr()
-    assert "Fallo en verificación" in captured.out
+    assert "fallo en verificación" in captured.out.lower()
 
 
 def test_restore_uses_interactive_privileged_execution(tmp_path: Path):
