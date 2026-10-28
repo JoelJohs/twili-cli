@@ -114,3 +114,39 @@ def test_doctor_auditor_with_failures(tmp_path):
 
         assert report.all_ok is False
         assert report.failed_count == 3  # missing-pkg, broken.service (active), snapshots
+
+
+def test_doctor_auditor_dotfiles_agnostic_to_cwd(tmp_path, monkeypatch):
+    # Simulate a fake repo in fake_repo
+    fake_repo = tmp_path / "my_repo"
+    fake_repo.mkdir()
+    source_file = fake_repo / "src" / "kitty" / "kitty.conf"
+    source_file.parent.mkdir(parents=True)
+    source_file.write_text("font_size 12")
+
+    # Target symlink
+    config_dir = tmp_path / "config" / "kitty"
+    config_dir.mkdir(parents=True)
+    target_link = config_dir / "kitty.conf"
+    target_link.symlink_to(source_file)
+
+    manifest = Manifest()
+    manifest.dotfiles = {
+        "kitty": {
+            "source": "src/kitty/kitty.conf",
+            "target": str(target_link),
+        }
+    }
+
+    # Change CWD to an unrelated directory (like /home/jojo without the repo)
+    unrelated_dir = tmp_path / "unrelated"
+    unrelated_dir.mkdir()
+    monkeypatch.chdir(unrelated_dir)
+
+    with patch("twili.modules.doctor.check_snapshots_dir", return_value=(True, "OK")):
+        auditor = DoctorAuditor(repo_root=fake_repo)
+        report = auditor.audit(manifest)
+
+        dotfile_check = [c for c in report.checks if c.category == "dotfiles"][0]
+        assert dotfile_check.is_ok is True, f"Failed with detail: {dotfile_check.detail}"
+
