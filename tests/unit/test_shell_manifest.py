@@ -622,14 +622,15 @@ def test_shell_evolution_wifi_power_hotspot_avatar():
     assert "wifi:connected" in bar_content
     assert "wifi:connected" in qs_content
 
-    # 2. Power pill in Bar and SessionMenu overlay
-    assert "powerIsland" in bar_content
-    assert "implicitWidth: 32" in bar_content
-    assert "implicitHeight: 32" in bar_content
-    assert "radius: 16" in bar_content
+    # 2. Power pill in SessionMenu overlay separated by 8px from QuickSettings
     assert session_path.exists(), "SessionMenu.qml must exist"
-
     session_content = session_path.read_text(encoding="utf-8")
+    assert "powerPill" in session_content
+    assert "width: 32" in session_content
+    assert "height: 32" in session_content
+    assert "radius: 16" in session_content
+    assert "rightMargin: 12" in session_content
+    assert "rightMargin: 52" in qs_content  # 52 - (12 + 32) = 8px gap
     assert 'WlrLayershell.namespace: "twili:session"' in session_content
     assert "hyprlock" in session_content
     assert "systemctl" in session_content
