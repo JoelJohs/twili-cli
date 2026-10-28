@@ -494,6 +494,60 @@ def test_dashboard_tab2_tools_and_design_system_standardization():
     assert "duration: 200" in wo_content
 
 
+def test_workspace_overview_anti_bounce_navigation():
+    repo_root = get_repo_root()
+    wo_path = repo_root / "src" / "quickshell" / "files" / "WorkspaceOverview.qml"
+    content = wo_path.read_text(encoding="utf-8")
+
+    assert "function navigateToWorkspace(" in content
+    assert "focuswindow" in content
+    assert "address:" in content
+    assert "mouse.accepted = true" in content
+    assert "root.navigateToWorkspace(" in content
+
+
+def test_hyprlock_configuration_and_integration():
+    repo_root = get_repo_root()
+    hyprlock_path = repo_root / "src" / "hyprland" / "files" / "hyprlock.conf"
+    assert hyprlock_path.exists(), "hyprlock.conf must exist in src/hyprland/files/"
+
+    content = hyprlock_path.read_text(encoding="utf-8")
+    assert "/tmp/twili_current_wall.png" in content
+    assert "blur_passes = 3" in content
+    assert "blur_size = 7" in content
+    assert "noise = 0.0117" in content
+    assert "JetBrains Mono Nerd Font" in content
+    assert "font_size = 64" in content
+    assert "%A, %d de %B de %Y" in content
+    assert "size = 280, 50" in content
+    assert "outline_thickness = 1" in content
+    assert "rounding = 16" in content
+    assert "fade_on_empty = true" in content
+    assert "Introduce tu contraseña..." in content
+    assert "Contraseña incorrecta" in content
+
+    # Package declaration and dotfiles
+    packages_path = repo_root / "packages.toml"
+    with open(packages_path, "rb") as f:
+        pkg_data = tomllib.load(f)
+    assert "hyprlock" in pkg_data.get("packages", {}).get("pacman", {})
+
+    manifest_path = repo_root / "src" / "hyprland" / "manifest.toml"
+    with open(manifest_path, "rb") as f:
+        manifest_data = tomllib.load(f)
+    hyprlock_file_entry = any(
+        f.get("source") == "files/hyprlock.conf" for f in manifest_data.get("files", [])
+    )
+    assert hyprlock_file_entry, "hyprlock.conf must be declared in src/hyprland/manifest.toml"
+
+    # Keybinds
+    sys_lua = (repo_root / "src" / "hyprland" / "files" / "binds" / "system.lua").read_text(encoding="utf-8")
+    assert 'CONFIG.keys.mainMod .. " + L"' in sys_lua
+    assert 'CONFIG.keys.mainMod .. " + SHIFT + L"' in sys_lua
+    assert "hyprlock" in sys_lua
+
+
+
 
 
 
