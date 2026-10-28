@@ -33,3 +33,32 @@ def test_run_command_failure():
 def test_run_command_string_forbidden():
     with pytest.raises(TypeError, match="El comando debe ser una lista"):
         run_command("ls -la")
+
+
+def test_run_interactive_command_success():
+    from twili.core.executor import run_interactive_command
+
+    with patch("twili.core.executor.subprocess.run") as mock_run:
+        mock_result = MagicMock()
+        mock_result.returncode = 0
+        mock_run.return_value = mock_result
+
+        code = run_interactive_command(["sudo", "pacman", "-S", "test"])
+        assert code == 0
+        mock_run.assert_called_once_with(["sudo", "pacman", "-S", "test"], check=False)
+
+
+def test_run_interactive_command_keyboard_interrupt():
+    from twili.core.executor import run_interactive_command
+
+    with patch("twili.core.executor.subprocess.run", side_effect=KeyboardInterrupt):
+        code = run_interactive_command(["sudo", "pacman", "-S", "test"])
+        assert code == 130
+
+
+def test_run_interactive_command_string_forbidden():
+    from twili.core.executor import run_interactive_command
+
+    with pytest.raises(TypeError, match="El comando debe ser una lista"):
+        run_interactive_command("sudo pacman -S test")
+
