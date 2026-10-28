@@ -62,6 +62,10 @@ def test_theme_has_no_polling_timer():
     assert "textPrimary" in theme_qml
     assert "textSecondary" in theme_qml
     assert "accent" in theme_qml
+    assert "animDurationFast" in theme_qml
+    assert "animDurationNormal" in theme_qml
+    assert "animDurationSpatial" in theme_qml
+    assert "curveDefaultSpatial" in theme_qml
 
 
 def test_clock_has_single_timer():
@@ -487,11 +491,11 @@ def test_dashboard_tab2_tools_and_design_system_standardization():
     assert "implicitHeight: 32" in bar_content
     assert "radius: 16" in bar_content
 
-    # Standard animation duration 200ms
-    assert "duration: 200" in di_content
-    assert "duration: 200" in qs_content
-    assert "duration: 200" in ln_content
-    assert "duration: 200" in wo_content
+    # Standard animation duration or kinematics token
+    assert "duration: 200" in di_content or "Theme.animDuration" in di_content
+    assert "duration: 200" in qs_content or "Theme.animDuration" in qs_content
+    assert "duration: 200" in ln_content or "Theme.animDuration" in ln_content
+    assert "duration: 200" in wo_content or "Theme.animDuration" in wo_content
 
 
 def test_workspace_overview_anti_bounce_navigation():
@@ -583,6 +587,24 @@ def test_settings_window_structure_and_integration():
 
     apps_lua = (repo_root / "src" / "hyprland" / "files" / "binds" / "apps.lua").read_text(encoding="utf-8")
     assert "quickshell ipc call settings toggle" in apps_lua
+
+
+def test_shell_microinteractions_and_kinematics():
+    repo_root = get_repo_root()
+    files_dir = repo_root / "src" / "quickshell" / "files"
+
+    qs_content = (files_dir / "QuickSettings.qml").read_text(encoding="utf-8")
+    island_content = (files_dir / "DynamicIsland.qml").read_text(encoding="utf-8")
+    settings_content = (files_dir / "SettingsWindow.qml").read_text(encoding="utf-8")
+    launcher_content = (files_dir / "Launcher.qml").read_text(encoding="utf-8")
+
+    # Microinteractions scale feedback on press/click
+    assert "pressed ? 0.9" in qs_content or "pressed ? 0.9" in settings_content or "pressed ? 0.9" in island_content
+    assert "Behavior on scale" in qs_content or "Behavior on scale" in settings_content or "Behavior on scale" in island_content
+
+    # Centralized kinematic tokens usage
+    assert "Theme.animDuration" in island_content or "Theme.animDuration" in qs_content or "Theme.animDuration" in settings_content
+
 
 
 
