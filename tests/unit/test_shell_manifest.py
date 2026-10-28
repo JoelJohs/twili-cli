@@ -606,6 +606,57 @@ def test_shell_microinteractions_and_kinematics():
     assert "Theme.animDuration" in island_content or "Theme.animDuration" in qs_content or "Theme.animDuration" in settings_content
 
 
+def test_shell_evolution_wifi_power_hotspot_avatar():
+    repo_root = get_repo_root()
+    files_dir = repo_root / "src" / "quickshell" / "files"
+
+    bar_content = (files_dir / "Bar.qml").read_text(encoding="utf-8")
+    qs_content = (files_dir / "QuickSettings.qml").read_text(encoding="utf-8")
+    di_content = (files_dir / "DynamicIsland.qml").read_text(encoding="utf-8")
+    session_path = files_dir / "SessionMenu.qml"
+
+    # 1. Wi-Fi fix (not assuming wlan0, uses getWifiIcon and nmcli dev/status)
+    assert "wlan0" not in bar_content
+    assert "getWifiIcon" in bar_content
+    assert "getWifiIcon" in qs_content
+    assert "wifi:connected" in bar_content
+    assert "wifi:connected" in qs_content
+
+    # 2. Power pill in Bar and SessionMenu overlay
+    assert "powerIsland" in bar_content
+    assert "implicitWidth: 32" in bar_content
+    assert "implicitHeight: 32" in bar_content
+    assert "radius: 16" in bar_content
+    assert session_path.exists(), "SessionMenu.qml must exist"
+
+    session_content = session_path.read_text(encoding="utf-8")
+    assert 'WlrLayershell.namespace: "twili:session"' in session_content
+    assert "hyprlock" in session_content
+    assert "systemctl" in session_content
+    assert "poweroff" in session_content
+    assert "reboot" in session_content
+    assert "suspend" in session_content
+    assert "pendingAction" in session_content
+
+    # 3. Hotspot card in QuickSettings
+    assert "hotspotActive" in qs_content
+    assert "toggleHotspot" in qs_content
+    assert "Twili-Hotspot" in qs_content
+    assert "802-11-wireless-security.psk" in qs_content
+
+    # 4. Incompatible power profile omitted dynamically
+    assert "hasPowerProfiles" in di_content
+    assert "/sys/firmware/acpi/platform_profile" in di_content
+
+    # 5. User avatar in DynamicIsland
+    assert "userAvatarPath" in di_content
+    assert ".face" in di_content
+    assert "avatar.png" in di_content
+    assert "userAvatarImg" in di_content
+    assert "󰮯" in di_content
+
+
+
 
 
 
