@@ -14,3 +14,4 @@ dist/
 build/
 target/
 bun.lock
+.agents/
