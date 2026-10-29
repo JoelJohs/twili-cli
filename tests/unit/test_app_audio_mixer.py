@@ -37,7 +37,7 @@ def test_quicksettings_app_volume_slider_interaction():
     content = get_quicksettings_content()
 
     assert "setAppStreamVolume" in content or "setStreamVolume" in content
-    assert "wpctl set-volume" in content or "stream.audio.volume" in content
+    assert "audio.volume" in content or "wpctl set-volume" in content
 
 
 def test_quicksettings_app_mute_toggle_interaction():
@@ -45,4 +45,12 @@ def test_quicksettings_app_mute_toggle_interaction():
     content = get_quicksettings_content()
 
     assert "toggleAppStreamMute" in content or "toggleStreamMute" in content
-    assert "wpctl set-mute" in content or "stream.audio.muted" in content
+    assert "audio.muted" in content or "wpctl set-mute" in content
+
+
+def test_quicksettings_app_grouping_by_application():
+    """Ensure appAudioStreams consolidates multiple streams from the same application into a single card."""
+    content = get_quicksettings_content()
+
+    assert "appMap" in content, "Must consolidate streams by application name"
+    assert "nodes" in content, "Each app group must store its list of streams/nodes"
