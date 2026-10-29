@@ -264,6 +264,22 @@ def test_quicksettings_structure_and_integration():
     assert "quicksettings toggle" in apps_lua
 
 
+def test_quicksettings_bluetooth_battery_monitoring():
+    repo_root = get_repo_root()
+    qs_path = repo_root / "src" / "quickshell" / "files" / "QuickSettings.qml"
+    assert qs_path.exists()
+    content = qs_path.read_text(encoding="utf-8")
+
+    assert "function getDeviceBattery(dev)" in content
+    assert "dev.batteryAvailable" in content
+    assert "UPower.devices" in content
+    assert "function getBatteryIconForLevel" in content
+    assert "firstConnectedBtDevice" in content
+    assert "firstConnectedBtBattery" in content
+    assert "battBadgeRow" in content
+    assert "devDelegate.devBattery" in content
+
+
 def test_dynamic_island_structure_and_triptych():
     repo_root = get_repo_root()
     island_path = repo_root / "src" / "quickshell" / "files" / "DynamicIsland.qml"
