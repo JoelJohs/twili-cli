@@ -280,6 +280,34 @@ def test_quicksettings_bluetooth_battery_monitoring():
     assert "devDelegate.devBattery" in content
 
 
+def test_dnd_and_sink_switcher_contextual_glyphs():
+    repo_root = get_repo_root()
+    theme_qml = (repo_root / "src" / "quickshell" / "files" / "Theme.qml").read_text(encoding="utf-8")
+    assert "property bool dndEnabled" in theme_qml
+
+    clock_qml = (repo_root / "src" / "quickshell" / "files" / "Clock.qml").read_text(encoding="utf-8")
+    assert "Theme.dndEnabled" in clock_qml
+    assert "󰂛" in clock_qml
+
+    qs_path = repo_root / "src" / "quickshell" / "files" / "QuickSettings.qml"
+    qs_content = qs_path.read_text(encoding="utf-8")
+    assert "Theme.dndEnabled" in qs_content
+    assert "function toggleDnd" in qs_content
+    assert "function getSinkIcon" in qs_content
+    assert "function getCleanSinkName" in qs_content
+    assert "wpctl" in qs_content
+    assert "set-default" in qs_content
+    assert "sinkDelegate" in qs_content
+    assert "󰋋" in qs_content  # Auriculares
+    assert "󰂱" in qs_content  # Bluetooth
+    assert "󰡁" in qs_content  # HDMI
+    assert "󰓃" in qs_content  # Altavoz interno
+
+    island_qml = (repo_root / "src" / "quickshell" / "files" / "DynamicIsland.qml").read_text(encoding="utf-8")
+    assert "Theme.dndEnabled" in island_qml
+    assert "!root.dnd" in island_qml or "!Theme.dndEnabled" in island_qml
+
+
 def test_dynamic_island_structure_and_triptych():
     repo_root = get_repo_root()
     island_path = repo_root / "src" / "quickshell" / "files" / "DynamicIsland.qml"
