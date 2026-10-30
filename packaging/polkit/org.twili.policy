@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Twili</vendor>
+  <vendor_url>https://github.com/jojoxd/Twili</vendor_url>
+
+  <action id="org.twili.battery.threshold">
+    <description>Configurar umbral de carga de la batería</description>
+    <description xml:lang="en">Set battery charging threshold</description>
+    <message>Se requiere autenticación para cambiar el umbral de carga de la batería en hardware Asus</message>
+    <message xml:lang="en">Authentication is required to set the battery charging threshold on Asus hardware</message>
+    <icon_name>battery</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/twili/twili-battery-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">threshold</annotate>
+  </action>
+</policyconfig>

@@ -1,0 +1,138 @@
+#!/usr/bin/python3 -I
+"""Privileged helper for Twili battery charge threshold management.
+
+Invoked exclusively by pkexec:
+    /usr/libexec/twili/twili-battery-helper threshold <80|100>
+
+Exit codes:
+    0: Success (verified hardware threshold).
+    2: Invalid arguments.
+    3: Incompatible hardware (no battery or no charge_control_end_threshold).
+    4: Permission / filesystem error writing sysfs.
+    5: Verification failed (read-after-write mismatch).
+    6: Internal error.
+"""
+
+import json
+from pathlib import Path
+import sys
+
+
+VALID_THRESHOLDS = {80, 100}
+POWER_SUPPLY_DIR = Path("/sys/class/power_supply")
+
+
+def output_json(success: bool, code: int, message: str, **kwargs) -> None:
+    data = {
+        "success": success,
+        "code": code,
+        "message": message,
+    }
+    data.update(kwargs)
+    sys.stdout.write(json.dumps(data) + "\n")
+    sys.stdout.flush()
+    sys.exit(code)
+
+
+def find_threshold_node(sysfs_root: Path = POWER_SUPPLY_DIR) -> Path | None:
+    """Finds charge_control_end_threshold across any BAT* entry under sysfs_root."""
+    if not sysfs_root.exists() or not sysfs_root.is_dir():
+        return None
+    for bat_dir in sorted(sysfs_root.glob("BAT*")):
+        if bat_dir.is_dir():
+            node = bat_dir / "charge_control_end_threshold"
+            if node.exists() and node.is_file():
+                return node
+    return None
+
+
+def apply_threshold(val: int, sysfs_root: Path = POWER_SUPPLY_DIR) -> tuple[bool, int, str, dict]:
+    """Applies and verifies charge control threshold against sysfs_root.
+
+    Returns:
+        (success: bool, exit_code: int, message: str, extra_data: dict)
+    """
+    if val not in VALID_THRESHOLDS:
+        return (
+            False,
+            2,
+            f"Umbral inválido: {val}. Valores permitidos: 80 o 100",
+            {},
+        )
+
+    node = find_threshold_node(sysfs_root)
+    if not node:
+        return (
+            False,
+            3,
+            "Hardware incompatible: no se encontró ningún nodo charge_control_end_threshold",
+            {"sysfs_root": str(sysfs_root)},
+        )
+
+    # Write to sysfs node
+    try:
+        node.write_text(f"{val}\n", encoding="utf-8")
+    except PermissionError as err:
+        return False, 4, f"Error de permisos al escribir en {node}: {err}", {"node": str(node)}
+    except OSError as err:
+        return False, 4, f"Error de E/S al escribir en {node}: {err}", {"node": str(node)}
+    except Exception as err:
+        return False, 6, f"Error interno durante la escritura en hardware: {err}", {}
+
+    # Read-after-write verification
+    try:
+        confirmed_raw = node.read_text(encoding="utf-8").strip()
+        confirmed_val = int(confirmed_raw)
+    except Exception as err:
+        return False, 5, f"Fallo al releer el nodo de hardware {node}: {err}", {"node": str(node)}
+
+    if confirmed_val != val:
+        return (
+            False,
+            5,
+            f"Verificación fallida: el hardware reporta {confirmed_val}% en vez de {val}%",
+            {"expected": val, "actual": confirmed_val, "node": str(node)},
+        )
+
+    return (
+        True,
+        0,
+        f"Umbral de carga aplicado y verificado exitosamente a {val}%",
+        {"threshold": val, "node": str(node)},
+    )
+
+
+def execute(argv: list[str], sysfs_root: Path = POWER_SUPPLY_DIR) -> tuple[bool, int, str, dict]:
+    """Validates invocation arguments and executes the requested operation."""
+    if len(argv) != 3 or argv[1] != "threshold":
+        return (
+            False,
+            2,
+            "Argumentos inválidos: uso '/usr/libexec/twili/twili-battery-helper threshold <80|100>'",
+            {},
+        )
+
+    try:
+        val = int(argv[2])
+    except (ValueError, TypeError):
+        return (
+            False,
+            2,
+            f"Valor de umbral no numérico: '{argv[2]}'",
+            {},
+        )
+
+    return apply_threshold(val, sysfs_root=sysfs_root)
+
+
+def main(argv: list[str] | None = None, sysfs_root: Path = POWER_SUPPLY_DIR) -> None:
+    args = argv if argv is not None else sys.argv
+    success, code, msg, extra = execute(args, sysfs_root=sysfs_root)
+    output_json(success, code, msg, **extra)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        output_json(False, 6, f"Error inesperado en helper: {exc}")

@@ -66,4 +66,8 @@ EOF
     # Documentation and License
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+    # Privileged Battery Helper and Polkit Policy
+    install -Dm755 privileged/twili-battery-helper "$pkgdir/usr/libexec/twili/twili-battery-helper"
+    install -Dm644 packaging/polkit/org.twili.policy "$pkgdir/usr/share/polkit-1/actions/org.twili.policy"
 }
