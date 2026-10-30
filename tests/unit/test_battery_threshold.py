@@ -116,3 +116,63 @@ def test_cli_battery_threshold_writes_valid_and_rejects_invalid(tmp_path, monkey
     assert node.read_text(encoding="utf-8") == "80"
     persisted = json.loads((state_home / "twili" / "battery_threshold.json").read_text(encoding="utf-8"))
     assert persisted["threshold"] == 80
+
+
+# ---------------------------------------------------------------------------
+# 4. Sudo isolation and ownership handling
+# ---------------------------------------------------------------------------
+
+def test_set_threshold_adjusts_ownership_when_under_sudo(tmp_path: Path, monkeypatch):
+    """When executed under sudo, the state file and new directory must belong to SUDO_USER."""
+    import os
+
+    ps = make_sysfs(tmp_path, "BAT0")
+    state_dir = tmp_path / "user_state" / "twili"
+    state_file = state_dir / "battery_threshold.json"
+
+    chown_calls = []
+
+    def fake_chown(path, uid, gid):
+        chown_calls.append((str(path), uid, gid))
+
+    class FakeUserInfo:
+        pw_uid = 1000
+        pw_gid = 1000
+        pw_dir = str(tmp_path / "home" / "testuser")
+
+    monkeypatch.setattr(os, "chown", fake_chown)
+    monkeypatch.setattr("twili.modules.battery.get_sudo_user_uid_gid", lambda: (1000, 1000))
+
+    ok, msg = set_threshold(80, sysfs_root=ps, state_path=state_file)
+    assert ok is True
+    assert state_file.exists()
+    assert json.loads(state_file.read_text(encoding="utf-8"))["threshold"] == 80
+
+    # Ensure chown was invoked for parent directory (since it didn't exist) and file
+    assert len(chown_calls) >= 1
+    paths_chowned = [call[0] for call in chown_calls]
+    assert any("battery_threshold_" in p for p in paths_chowned)
+    assert any(str(state_dir) in p for p in paths_chowned)
+
+
+def test_cli_battery_status_reports_current_and_persisted(tmp_path: Path, monkeypatch):
+    """CLI battery status must report hardware threshold and persisted value without root permissions."""
+    ps = make_sysfs(tmp_path, "BAT0")
+    state_home = tmp_path / "state"
+    monkeypatch.setenv("TWILI_SYSFS_POWER_SUPPLY", str(ps))
+    monkeypatch.setenv("XDG_STATE_HOME", str(state_home))
+
+    # Initial status without persistence
+    res = runner.invoke(app, ["battery", "status"])
+    assert res.exit_code == 0
+    assert "100%" in res.output
+
+    # Change threshold via CLI
+    runner.invoke(app, ["battery", "threshold", "80"])
+
+    # Status reflects both hardware and state
+    res = runner.invoke(app, ["battery", "status"])
+    assert res.exit_code == 0
+    assert "80%" in res.output
+    assert "BAT0" in res.output
+
