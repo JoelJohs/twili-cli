@@ -189,8 +189,7 @@ def test_launcher_structure_and_integration():
     assert "mask: Region" in content
     assert "WlrKeyboardFocus.Exclusive" in content
     assert "repeat: true" not in content, "Launcher must not use repetitive polling timers"
-    assert "uwsm" in content
-    assert "app" in content
+    assert '"uwsm", "app"' in content, "Apps must launch through uwsm to inherit the systemd session"
     assert "islandContainer" in content
     assert "Behavior on height" in content
     assert "targetHeight" in content
@@ -207,8 +206,8 @@ def test_launcher_structure_and_integration():
     assert "launcher_favorites.json" in content
     assert "toggleFavorite" in content
     assert "isFavorite" in content
-    assert "games" in content
-    assert "favorites" in content
+    assert '{ id: "games"' in content
+    assert '{ id: "favorites"' in content
     assert "Key_D" in content
 
     shell_qml = (repo_root / "src" / "quickshell" / "files" / "shell.qml").read_text(encoding="utf-8")

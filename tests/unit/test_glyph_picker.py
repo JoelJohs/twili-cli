@@ -25,9 +25,11 @@ def test_glyph_picker_component_structure_and_categories():
     picker_path, picker_content, _, _, _ = get_files()
 
     assert picker_path.exists(), "GlyphPicker.qml must exist"
-    assert "emojis" in picker_content.lower()
-    assert "symbols" in picker_content.lower() or "símbolos" in picker_content.lower()
-    assert "nerd" in picker_content.lower()
+    assert 'activeCategory === "emojis"' in picker_content
+    assert 'activeCategory === "symbols"' in picker_content
+    assert 'activeCategory === "nerdfont"' in picker_content
+    assert "root.symbolCatalog" in picker_content
+    assert "root.nerdCatalog" in picker_content
     assert "glyphSearchInput" in picker_content or "searchField" in picker_content
     assert "GridView" in picker_content or "Repeater" in picker_content
 
@@ -38,7 +40,8 @@ def test_glyph_picker_copy_and_toast_interaction():
 
     assert "copyGlyph" in picker_content
     assert "wl-copy" in picker_content
-    assert "close" in picker_content
+    assert "function close(): void" in picker_content
+    assert "root.close()" in picker_content
 
 
 def test_glyph_picker_ipc_and_shell_root_integration():

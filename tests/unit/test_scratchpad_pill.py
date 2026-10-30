@@ -20,9 +20,9 @@ def test_scratchpad_pill_absent_when_zero_windows():
     overview_content, bar_content = get_quickshell_files()
 
     # Must track special workspace windows count and hide pill if 0 windows
-    assert "scratchpad" in overview_content.lower(), "WorkspaceOverview must reference scratchpad"
-    assert "scratchpadWindows" in overview_content or "hasScratchpadWindows" in overview_content
-    assert "visible: " in overview_content
+    assert "scratchpadWindows" in overview_content
+    assert "hasScratchpadWindows" in overview_content
+    assert "visible: root.hasScratchpadWindows" in overview_content
     assert "scratchpadPill" in overview_content
 
 
@@ -55,4 +55,4 @@ def test_scratchpad_pill_dispatches_togglespecialworkspace_on_click():
 
     assert "scratchpadPill" in overview_content
     assert "togglespecialworkspace" in overview_content
-    assert "scratchpad" in overview_content
+    assert "id: scratchpadMouse" in overview_content, "The pill click handler must be wired"

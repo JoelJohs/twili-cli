@@ -231,8 +231,8 @@ def test_execute_restore_suggested_user_accepts(mock_handle, tmp_path: Path, cap
     assert code == 0
     captured = capsys.readouterr()
     assert "pre_update_20260925" in captured.out
-    # Debe haber ejecutado handle_privileged_command al menos 2 veces (safety snapshot + restore)
-    assert mock_handle.call_count >= 1
+    # Doble red de seguridad: snapshot de seguridad previo + restauracion
+    assert mock_handle.call_count == 2
 
 
 # ---------------------------------------------------------------------------
@@ -282,7 +282,7 @@ def test_execute_restore_explicit_user_accepts(mock_handle, tmp_path: Path, caps
     assert code == 0
     captured = capsys.readouterr()
     assert "target_snapshot" in captured.out
-    assert mock_handle.call_count >= 1
+    assert mock_handle.call_count == 2
 
 
 # ---------------------------------------------------------------------------
@@ -504,7 +504,8 @@ def test_restore_uses_interactive_privileged_execution(tmp_path: Path):
             confirm_fn=lambda prompt: True,
         )
         assert code == 0
-        assert mock_interactive.call_count >= 1
+        # safety snapshot + restore = 2 comandos interactivos exactos
+        assert mock_interactive.call_count == 2
 
 
 

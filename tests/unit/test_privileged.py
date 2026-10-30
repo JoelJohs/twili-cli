@@ -101,11 +101,8 @@ def test_verify_confirmed_verify_fails():
 # T030a: usuario confirma que ya lo corrió en otra terminal, verify() falla
 # y verify_confirmed reporta el fallo sin asumir éxito.
 def test_t030a_confirmed_execution_with_failing_verify_reports_failure():
-    # Simula que el usuario confirmó que ya ejecutó el comando en otra terminal
-    user_confirmed = True
-    assert user_confirmed is True
-
-    # La verificación del efecto real en el sistema falla
+    # Simula la confirmacion del usuario en la terminal (el flujo real se inyecta aqui)
+    # y verifica que verify_confirmed NO puede reportar exito si el efecto no se detecta.
     mock_verify = MagicMock(return_value=False)
 
     priv_cmd = PrivilegedCommand(

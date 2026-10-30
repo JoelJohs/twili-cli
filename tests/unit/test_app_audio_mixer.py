@@ -26,26 +26,26 @@ def test_quicksettings_app_mixer_ui_section():
     """Ensure UI has a dedicated expandable app mixer section with repeaters and empty state."""
     content = get_quicksettings_content()
 
-    assert "appMixer" in content or "mixer" in content
-    assert "model: root.appAudioStreams" in content or "model: appAudioStreams" in content
-    assert "appMixerDelegate" in content or "appStreamDelegate" in content
-    assert "Sin aplicaciones emitiendo audio" in content or "Sin streams de audio activos" in content or "Sin apps emitiendo audio" in content
+    assert "id: appMixerLayout" in content
+    assert "model: root.appAudioStreams" in content
+    assert "id: appMixerDelegate" in content
+    assert "Sin aplicaciones emitiendo audio" in content
 
 
 def test_quicksettings_app_volume_slider_interaction():
     """Ensure volume adjustment function exists for individual app streams."""
     content = get_quicksettings_content()
 
-    assert "setAppStreamVolume" in content or "setStreamVolume" in content
-    assert "audio.volume" in content or "wpctl set-volume" in content
+    assert "function setAppStreamVolume" in content
+    assert "stream.audio.volume = clamped" in content
 
 
 def test_quicksettings_app_mute_toggle_interaction():
     """Ensure mute toggle function exists for individual app streams."""
     content = get_quicksettings_content()
 
-    assert "toggleAppStreamMute" in content or "toggleStreamMute" in content
-    assert "audio.muted" in content or "wpctl set-mute" in content
+    assert "function toggleAppStreamMute" in content
+    assert "stream.audio.muted = targetMute" in content
 
 
 def test_quicksettings_app_grouping_by_application():
@@ -53,4 +53,4 @@ def test_quicksettings_app_grouping_by_application():
     content = get_quicksettings_content()
 
     assert "appMap" in content, "Must consolidate streams by application name"
-    assert "nodes" in content, "Each app group must store its list of streams/nodes"
+    assert "appMap[appName].nodes.push(n)" in content, "Each app group must accumulate its streams/nodes"
