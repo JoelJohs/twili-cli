@@ -5,6 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod theme;
+
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
     Es,
@@ -37,6 +39,11 @@ enum Commands {
         #[command(subcommand)]
         action: Option<BatteryCommands>,
     },
+    /// Theme and color palette management
+    Theme {
+        #[command(subcommand)]
+        action: ThemeCommands,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -53,6 +60,25 @@ enum BatteryCommands {
     Threshold {
         /// Target charge threshold percentage (80 or 100)
         value: u32,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ThemeCommands {
+    /// Switch theme mode (dark, light, or auto)
+    Mode {
+        mode: String,
+    },
+    /// Apply color scheme preset
+    Preset {
+        name: String,
+    },
+    /// Derive and apply theme from wallpaper image/video
+    Apply {
+        #[arg(short, long)]
+        wallpaper: Option<PathBuf>,
+        #[arg(short, long, default_value = "smart")]
+        mode: String,
     },
 }
 
@@ -793,6 +819,40 @@ fn main() {
         Commands::Battery { action } => match action.unwrap_or(BatteryCommands::Status) {
             BatteryCommands::Status => show_battery_status(lang),
             BatteryCommands::Threshold { value } => set_battery_threshold(value, lang),
+        },
+        Commands::Theme { action } => match action {
+            ThemeCommands::Mode { mode } => match theme::set_theme_mode(&mode) {
+                Ok(state) => println!("\x1b[32m✔\x1b[0m Modo aplicado: {} (Efectivo: {})", state.mode_override, state.mode),
+                Err(e) => {
+                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                    std::process::exit(1);
+                }
+            },
+            ThemeCommands::Preset { name } => match theme::apply_preset(&name) {
+                Ok(state) => println!("\x1b[32m✔\x1b[0m Preset aplicado: {} (Modo: {})", state.preset, state.mode),
+                Err(e) => {
+                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                    std::process::exit(1);
+                }
+            },
+            ThemeCommands::Apply { wallpaper, mode } => {
+                let wall_path = wallpaper.or_else(|| {
+                    theme::load_theme_state().and_then(|s| s.wallpaper_path.map(PathBuf::from))
+                });
+                match wall_path {
+                    Some(p) if p.is_file() => match theme::apply_theme_from_wallpaper(&p, &mode) {
+                        Ok(state) => println!("\x1b[32m✔\x1b[0m Tema aplicado desde wallpaper: {} (Modo: {})", p.display(), state.mode),
+                        Err(e) => {
+                            eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                            std::process::exit(1);
+                        }
+                    },
+                    _ => {
+                        eprintln!("\x1b[31mError:\x1b[0m No se proporcionó un wallpaper válido ni existe wallpaper previo.");
+                        std::process::exit(1);
+                    }
+                }
+            }
         },
     }
 }
