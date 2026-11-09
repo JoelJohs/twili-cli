@@ -32,12 +32,28 @@ enum Commands {
         #[command(subcommand)]
         action: WallpaperCommands,
     },
+    /// Battery status and charge threshold management
+    Battery {
+        #[command(subcommand)]
+        action: Option<BatteryCommands>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
 enum WallpaperCommands {
     /// Watch Hyprland events and pause animated wallpapers when windows are active
     Watch,
+}
+
+#[derive(Subcommand, Debug)]
+enum BatteryCommands {
+    /// Show current battery status, charge level, and threshold
+    Status,
+    /// Set charge control threshold (80 or 100)
+    Threshold {
+        /// Target charge threshold percentage (80 or 100)
+        value: u32,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -540,11 +556,243 @@ fn run_guard() {
     }
 }
 
+fn find_threshold_node() -> Option<PathBuf> {
+    let power_supply = Path::new("/sys/class/power_supply");
+    if let Ok(entries) = fs::read_dir(power_supply) {
+        let mut bat_dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|s| s.starts_with("BAT"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        bat_dirs.sort();
+        for dir in bat_dirs {
+            let node = dir.join("charge_control_end_threshold");
+            if node.is_file() {
+                return Some(node);
+            }
+        }
+    }
+    None
+}
+
+fn get_iso8601_now() -> String {
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::gmtime_r(&t, &mut tm);
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min,
+            tm.tm_sec
+        )
+    }
+}
+
+fn get_state_path() -> PathBuf {
+    let base = std::env::var("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+            PathBuf::from(home).join(".local").join("state")
+        });
+    base.join("twili").join("battery_threshold.json")
+}
+
+fn get_persisted_threshold() -> Option<u32> {
+    let path = get_state_path();
+    if let Ok(content) = fs::read_to_string(path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
+            return val.get("threshold").and_then(|t| t.as_u64()).map(|v| v as u32);
+        }
+    }
+    None
+}
+
+fn persist_threshold(value: u32, node_path: &Path) -> Result<(), String> {
+    let state_file = get_state_path();
+    let parent = state_file.parent().ok_or("Directorio de estado inválido")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+
+    let payload = serde_json::json!({
+        "threshold": value,
+        "updated_at": get_iso8601_now(),
+        "source_node": node_path.to_string_lossy(),
+    });
+
+    let tmp_file = parent.join("battery_threshold.tmp");
+    fs::write(&tmp_file, serde_json::to_string_pretty(&payload).unwrap())
+        .map_err(|e| e.to_string())?;
+    fs::rename(&tmp_file, &state_file).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn show_battery_status(lang: Lang) {
+    let node = find_threshold_node();
+    let bat_dir = node.as_ref().and_then(|n| n.parent().map(|p| p.to_path_buf()));
+
+    let capacity = bat_dir
+        .as_ref()
+        .and_then(|d| fs::read_to_string(d.join("capacity")).ok())
+        .map(|s| s.trim().to_string());
+    let status = bat_dir
+        .as_ref()
+        .and_then(|d| fs::read_to_string(d.join("status")).ok())
+        .map(|s| s.trim().to_string());
+    let hw_val = node
+        .as_ref()
+        .and_then(|n| fs::read_to_string(n).ok())
+        .and_then(|s| s.trim().parse::<u32>().ok());
+    let pref_val = get_persisted_threshold();
+
+    match lang {
+        Lang::Es => {
+            if let Some(n) = &node {
+                println!("\x1b[1;36mNodo de hardware:\x1b[0m {}", n.display());
+            } else {
+                println!("\x1b[33mAdvertencia:\x1b[0m No se detectó soporte para umbral de carga en esta máquina.");
+            }
+            if let Some(c) = capacity {
+                let st = status.unwrap_or_else(|| "Desconocido".into());
+                println!("\x1b[1;36mNivel de batería:\x1b[0m {}% ({})", c, st);
+            }
+            println!(
+                "\x1b[1;36mUmbral activo en hardware:\x1b[0m {}",
+                hw_val.map(|v| format!("{}%", v)).unwrap_or_else(|| "Desconocido".into())
+            );
+            println!(
+                "\x1b[1;36mPreferencia persistida:\x1b[0m {}",
+                pref_val.map(|v| format!("{}%", v)).unwrap_or_else(|| "Ninguna guardada".into())
+            );
+        }
+        Lang::En => {
+            if let Some(n) = &node {
+                println!("\x1b[1;36mHardware node:\x1b[0m {}", n.display());
+            } else {
+                println!("\x1b[33mWarning:\x1b[0m No charge threshold support detected on this machine.");
+            }
+            if let Some(c) = capacity {
+                let st = status.unwrap_or_else(|| "Unknown".into());
+                println!("\x1b[1;36mBattery level:\x1b[0m {}% ({})", c, st);
+            }
+            println!(
+                "\x1b[1;36mActive hardware threshold:\x1b[0m {}",
+                hw_val.map(|v| format!("{}%", v)).unwrap_or_else(|| "Unknown".into())
+            );
+            println!(
+                "\x1b[1;36mPersisted preference:\x1b[0m {}",
+                pref_val.map(|v| format!("{}%", v)).unwrap_or_else(|| "None saved".into())
+            );
+        }
+    }
+}
+
+fn set_battery_threshold(value: u32, lang: Lang) {
+    if value != 80 && value != 100 {
+        let err = match lang {
+            Lang::Es => format!("Valor de umbral inválido ({}). Valores permitidos: 80 o 100.", value),
+            Lang::En => format!("Invalid threshold value ({}). Allowed values: 80 or 100.", value),
+        };
+        eprintln!("\x1b[31mError:\x1b[0m {}", err);
+        std::process::exit(1);
+    }
+
+    let node = match find_threshold_node() {
+        Some(n) => n,
+        None => {
+            let err = match lang {
+                Lang::Es => "No se encontró ningún nodo charge_control_end_threshold compatible en el sistema.",
+                Lang::En => "No compatible charge_control_end_threshold node found on this system.",
+            };
+            eprintln!("\x1b[31mError:\x1b[0m {}", err);
+            std::process::exit(1);
+        }
+    };
+
+    // Intentar escritura directa primero
+    let direct_write_ok = fs::write(&node, format!("{}\n", value)).is_ok();
+
+    if !direct_write_ok {
+        let helper_path = Path::new("/usr/libexec/twili/twili-battery-helper");
+        if !helper_path.exists() {
+            let err = match lang {
+                Lang::Es => format!("El helper privilegiado no existe en {}", helper_path.display()),
+                Lang::En => format!("Privileged helper does not exist at {}", helper_path.display()),
+            };
+            eprintln!("\x1b[31mError:\x1b[0m {}", err);
+            std::process::exit(1);
+        }
+
+        let out = Command::new("pkexec")
+            .args([helper_path.to_str().unwrap(), "threshold", &value.to_string()])
+            .output();
+
+        match out {
+            Ok(res) if res.status.success() => {}
+            Ok(res) => {
+                let stdout = String::from_utf8_lossy(&res.stdout);
+                let stderr = String::from_utf8_lossy(&res.stderr);
+                let detail = if !stdout.trim().is_empty() {
+                    stdout.trim().to_string()
+                } else {
+                    stderr.trim().to_string()
+                };
+                eprintln!("\x1b[31mError:\x1b[0m {}", detail);
+                std::process::exit(res.status.code().unwrap_or(1));
+            }
+            Err(e) => {
+                eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+
+    // Re-lectura para confirmación de hardware
+    if let Ok(confirmed) = fs::read_to_string(&node) {
+        if let Ok(c_val) = confirmed.trim().parse::<u32>() {
+            if c_val != value {
+                let err = match lang {
+                    Lang::Es => format!("El hardware reporta {}% en vez de {}%", c_val, value),
+                    Lang::En => format!("Hardware reports {}% instead of {}%", c_val, value),
+                };
+                eprintln!("\x1b[31mError:\x1b[0m {}", err);
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if let Err(e) = persist_threshold(value, &node) {
+        let warn = match lang {
+            Lang::Es => format!("Umbral aplicado en hardware pero no se pudo persistir: {}", e),
+            Lang::En => format!("Threshold applied to hardware but failed to persist: {}", e),
+        };
+        eprintln!("\x1b[33mAdvertencia:\x1b[0m {}", warn);
+    }
+
+    let ok_msg = match lang {
+        Lang::Es => format!("Umbral de carga de batería establecido exitosamente a {}%.", value),
+        Lang::En => format!("Battery charge threshold successfully set to {}%.", value),
+    };
+    println!("\x1b[32m✔\x1b[0m {}", ok_msg);
+}
+
 fn main() {
     let cli = Cli::parse();
     let lang = detect_language(cli.lang);
     match cli.command {
         Commands::Doctor => run_doctor(lang),
         Commands::Guard | Commands::Wallpaper { action: WallpaperCommands::Watch } => run_guard(),
+        Commands::Battery { action } => match action.unwrap_or(BatteryCommands::Status) {
+            BatteryCommands::Status => show_battery_status(lang),
+            BatteryCommands::Threshold { value } => set_battery_threshold(value, lang),
+        },
     }
 }

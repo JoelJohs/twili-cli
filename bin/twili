@@ -5,8 +5,13 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUST_BIN="$PROJECT_ROOT/target/release/twili"
 
 if [[ -x "$RUST_BIN" ]]; then
-    # Use native compiled Rust binary if command is supported or flags provided
-    if [[ "$#" -eq 0 ]] || [[ "$1" == "--version" ]] || [[ "$1" == "-V" ]] || [[ "$1" == "doctor" ]] || [[ "$1" == "guard" ]] || [[ "$1" == "wallpaper" ]]; then
+    # Route to Rust if supported command or global flags are passed
+    for arg in "$@"; do
+        if [[ "$arg" == "doctor" ]] || [[ "$arg" == "guard" ]] || [[ "$arg" == "wallpaper" ]] || [[ "$arg" == "battery" ]] || [[ "$arg" == "--version" ]] || [[ "$arg" == "-V" ]]; then
+            exec "$RUST_BIN" "$@"
+        fi
+    done
+    if [[ "$#" -eq 0 ]]; then
         exec "$RUST_BIN" "$@"
     fi
 fi
