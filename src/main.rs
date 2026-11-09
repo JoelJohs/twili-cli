@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod theme;
+mod stats;
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -56,6 +57,8 @@ enum Commands {
         #[arg(short, long)]
         dry_run: bool,
     },
+    /// Collect instant hardware telemetry in JSON format
+    Stats,
 }
 
 #[derive(Subcommand, Debug)]
@@ -1096,6 +1099,10 @@ fn main() {
         },
         Commands::Delta => run_delta(lang),
         Commands::Install { dry_run } | Commands::Update { dry_run } => run_install(dry_run, lang),
+        Commands::Stats => {
+            let hw = stats::collect_stats();
+            println!("{}", serde_json::to_string_pretty(&hw).unwrap());
+        }
         Commands::Theme { action } => match action {
             ThemeCommands::Mode { mode } => match theme::set_theme_mode(&mode) {
                 Ok(state) => println!("\x1b[32m✔\x1b[0m Modo aplicado: {} (Efectivo: {})", state.mode_override, state.mode),
