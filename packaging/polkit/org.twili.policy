@@ -4,7 +4,7 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
   <vendor>Twili</vendor>
-  <vendor_url>https://github.com/jojoxd/Twili</vendor_url>
+  <vendor_url>https://github.com/JoelJohs/Twili</vendor_url>
 
   <action id="org.twili.battery.threshold">
     <description>Configurar umbral de carga de la batería</description>

@@ -3,13 +3,10 @@ pkgname=twili
 pkgver=1.0.0
 pkgrel=1
 pkgdesc="Declarative desktop shell and orchestration CLI for Hyprland and Quickshell"
-arch=('any')
-url="https://github.com/jojoxd/Twili"
+arch=('x86_64')
+url="https://github.com/JoelJohs/Twili"
 license=('GPL-3.0-or-later')
 depends=(
-    'python>=3.14'
-    'python-rich'
-    'python-typer'
     'quickshell'
     'hyprland'
     'matugen'
@@ -17,6 +14,8 @@ depends=(
     'cliphist'
     'hyprpicker'
     'hyprlock'
+    'brightnessctl'
+    'wireplumber'
 )
 optdepends=(
     'kitty: Default GPU-accelerated terminal emulator'
@@ -28,40 +27,36 @@ optdepends=(
 )
 makedepends=(
     'git'
-    'python-build'
-    'python-installer'
-    'python-wheel'
-    'uv'
+    'cargo'
+    'rust'
 )
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+source=("$pkgname::git+ssh://git@github.com/JoelJohs/Twili.git#branch=main")
 sha256sums=('SKIP')
 
+pkgver() {
+    cd "$srcdir/$pkgname" 2>/dev/null || cd "$startdir"
+    local ver
+    ver=$(git describe --long --tags 2>/dev/null | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g')
+    if [ -z "$ver" ]; then
+        ver=$(printf "r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)")
+    fi
+    echo "$ver"
+}
+
 build() {
-    cd "$srcdir/$pkgname-$pkgver" 2>/dev/null || cd "$srcdir/Twili" 2>/dev/null || cd "$startdir"
-    python -m build --wheel --no-isolation 2>/dev/null || uv build --wheel 2>/dev/null || true
+    cd "$srcdir/$pkgname" 2>/dev/null || cd "$startdir"
+    cargo build --release --locked
 }
 
 package() {
-    cd "$srcdir/$pkgname-$pkgver" 2>/dev/null || cd "$srcdir/Twili" 2>/dev/null || cd "$startdir"
+    cd "$srcdir/$pkgname" 2>/dev/null || cd "$startdir"
 
-    # Install Python wheel if built
-    if ls dist/*.whl 1>/dev/null 2>&1; then
-        python -m installer --destdir="$pkgdir" dist/*.whl
-    fi
+    # Install compiled Rust binary
+    install -Dm755 target/release/twili "$pkgdir/usr/bin/twili"
 
-    # Install Twili assets, manifests and shell definitions
+    # Install Twili assets, templates, and shell definitions
     install -dm755 "$pkgdir/usr/share/twili"
-    cp -r src packages.toml "$pkgdir/usr/share/twili/"
-
-    # If CLI was not installed by wheel installer, install executable wrapper
-    if [ ! -f "$pkgdir/usr/bin/twili" ]; then
-        install -dm755 "$pkgdir/usr/bin"
-        cat << 'EOF' > "$pkgdir/usr/bin/twili"
-#!/usr/bin/env sh
-exec python -m twili.cli "$@"
-EOF
-        chmod +x "$pkgdir/usr/bin/twili"
-    fi
+    cp -r src templates packages.toml "$pkgdir/usr/share/twili/"
 
     # Documentation and License
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
