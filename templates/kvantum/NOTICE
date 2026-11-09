@@ -1,0 +1,12 @@
+# Third-Party Notices & Attribution: Kvantum Theme Templates
+
+## KvLibadwaita
+
+The Kvantum base atlas SVG and configuration template (`Twili.svg.j2` and `Twili.kvconfig.j2`) are derived from **KvLibadwaita**.
+
+- **Author**: GabePoel (https://github.com/GabePoel)
+- **Repository**: https://github.com/GabePoel/KvLibadwaita
+- **Lineage**: Based on Colloid-kde by vinceliuice (https://github.com/vinceliuice/Colloid-kde)
+- **License**: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+
+This derivative work adapts the color definitions and styling blocks into Jinja2 templates for dynamic Material You palette injection in Twili, while preserving the vector geometry and 9-slice widget layouts created by the upstream authors.

@@ -1,0 +1,48 @@
+# Twili standard terminal syntax colors for Fish (ANSI named colors)
+set -q -g fish_color_normal; and set -e -g fish_color_normal
+set -U fish_color_normal normal
+set -q -g fish_color_command; and set -e -g fish_color_command
+set -U fish_color_command blue --bold
+set -q -g fish_color_keyword; and set -e -g fish_color_keyword
+set -U fish_color_keyword magenta
+set -q -g fish_color_quote; and set -e -g fish_color_quote
+set -U fish_color_quote green
+set -q -g fish_color_redirection; and set -e -g fish_color_redirection
+set -U fish_color_redirection cyan
+set -q -g fish_color_end; and set -e -g fish_color_end
+set -U fish_color_end blue
+set -q -g fish_color_error; and set -e -g fish_color_error
+set -U fish_color_error red --bold
+set -q -g fish_color_param; and set -e -g fish_color_param
+set -U fish_color_param normal
+set -q -g fish_color_comment; and set -e -g fish_color_comment
+set -U fish_color_comment brblack
+set -q -g fish_color_operator; and set -e -g fish_color_operator
+set -U fish_color_operator yellow
+set -q -g fish_color_escape; and set -e -g fish_color_escape
+set -U fish_color_escape cyan
+set -q -g fish_color_autosuggestion; and set -e -g fish_color_autosuggestion
+set -U fish_color_autosuggestion brblack
+set -q -g fish_color_cwd; and set -e -g fish_color_cwd
+set -U fish_color_cwd green
+set -q -g fish_color_user; and set -e -g fish_color_user
+set -U fish_color_user blue
+set -q -g fish_color_host; and set -e -g fish_color_host
+set -U fish_color_host magenta
+set -q -g fish_color_cancel; and set -e -g fish_color_cancel
+set -U fish_color_cancel red
+set -q -g fish_color_selection; and set -e -g fish_color_selection
+set -U fish_color_selection --background=blue {{terminal.fish_selection_fg}}
+set -q -g fish_color_search_match; and set -e -g fish_color_search_match
+set -U fish_color_search_match --background=blue {{terminal.fish_selection_fg}}
+set -q -g fish_pager_color_prefix; and set -e -g fish_pager_color_prefix
+set -U fish_pager_color_prefix blue --bold
+set -q -g fish_pager_color_completion; and set -e -g fish_pager_color_completion
+set -U fish_pager_color_completion normal
+set -q -g fish_pager_color_description; and set -e -g fish_pager_color_description
+set -U fish_pager_color_description brblack
+set -q -g fish_pager_color_progress; and set -e -g fish_pager_color_progress
+set -U fish_pager_color_progress blue
+set -q -g fish_pager_color_selected_background; and set -e -g fish_pager_color_selected_background
+set -U fish_pager_color_selected_background --background=blue
+true

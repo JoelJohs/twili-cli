@@ -44,6 +44,18 @@ enum Commands {
         #[command(subcommand)]
         action: ThemeCommands,
     },
+    /// Inspect divergence between repo dotfiles/manifest and active system
+    Delta,
+    /// Install and synchronize packages, dotfiles, and systemd services
+    Install {
+        #[arg(short, long)]
+        dry_run: bool,
+    },
+    /// Alias for install/sync
+    Update {
+        #[arg(short, long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -810,6 +822,268 @@ fn set_battery_threshold(value: u32, lang: Lang) {
     println!("\x1b[32m✔\x1b[0m {}", ok_msg);
 }
 
+fn run_delta(lang: Lang) {
+    let manifest_path = match find_manifest() {
+        Some(p) => p,
+        None => {
+            eprintln!("\x1b[31mError: packages.toml no encontrado\x1b[0m");
+            std::process::exit(1);
+        }
+    };
+
+    let content = fs::read_to_string(&manifest_path).unwrap_or_default();
+    let manifest: Manifest = toml::from_str(&content).unwrap();
+    let repo_root = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    let xdg_config = std::env::var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+            PathBuf::from(home).join(".config")
+        });
+
+    let installed_pkgs = get_installed_packages();
+
+    let mut missing_pacman = Vec::new();
+    if let Some(pkgs) = manifest.packages.as_ref().and_then(|p| p.pacman.as_ref()) {
+        for pkg in pkgs.keys() {
+            if !installed_pkgs.contains(pkg) {
+                missing_pacman.push(pkg.clone());
+            }
+        }
+    }
+
+    let mut missing_aur = Vec::new();
+    if let Some(pkgs) = manifest.packages.as_ref().and_then(|p| p.aur.as_ref()) {
+        for pkg in pkgs.keys() {
+            if !installed_pkgs.contains(pkg) {
+                missing_aur.push(pkg.clone());
+            }
+        }
+    }
+
+    let mut inactive_services = Vec::new();
+    let mut disabled_services = Vec::new();
+    if let Some(services) = manifest.services.as_ref().and_then(|s| s.user.as_ref()) {
+        for (svc, state) in services {
+            if state.active.unwrap_or(false) && !is_service_active(svc) {
+                inactive_services.push(svc.clone());
+            }
+            if state.enabled.unwrap_or(false) && !is_service_enabled(svc) {
+                disabled_services.push(svc.clone());
+            }
+        }
+    }
+
+    let mut missing_dotfiles = Vec::new();
+    let mut divergent_dotfiles = Vec::new();
+    let mut synced_dotfiles = 0;
+
+    if let Some(dotfiles) = manifest.dotfiles.as_ref() {
+        for entry in dotfiles.values() {
+            let target_str = entry.target
+                .replace("${XDG_CONFIG_HOME}", xdg_config.to_str().unwrap_or(""))
+                .replace("$XDG_CONFIG_HOME", xdg_config.to_str().unwrap_or(""));
+            let target_path = PathBuf::from(target_str);
+            let source_path = repo_root.join(&entry.source);
+
+            let (ok, _) = check_symlink(&target_path, &source_path, lang);
+            if ok {
+                synced_dotfiles += 1;
+            } else if !target_path.exists() && fs::symlink_metadata(&target_path).is_err() {
+                missing_dotfiles.push((entry.target.clone(), entry.source.clone()));
+            } else {
+                divergent_dotfiles.push((entry.target.clone(), entry.source.clone()));
+            }
+        }
+    }
+
+    let (title, col_cat, col_det) = match lang {
+        Lang::Es => ("Deltas de Configuración del Sistema (Delta)", "Categoría", "Detalle"),
+        Lang::En => ("System Configuration Deltas (Delta)", "Category", "Detail"),
+    };
+
+    println!("\n  \x1b[1;36m{}\x1b[0m\n", title);
+    println!("  {:<26} {:<60}", col_cat, col_det);
+    println!("  {}", "─".repeat(88));
+
+    let fmt_list = |list: &[String]| -> String {
+        if list.is_empty() {
+            "\x1b[2mNinguno\x1b[0m".to_string()
+        } else {
+            list.join(", ")
+        }
+    };
+
+    println!("  {:<26} {}", "Nuevos Pacman", fmt_list(&missing_pacman));
+    println!("  {:<26} {}", "Nuevos AUR", fmt_list(&missing_aur));
+    println!("  {:<26} {}", "Servicios inactivos", fmt_list(&inactive_services));
+    println!("  {:<26} {}", "Servicios deshabilitados", fmt_list(&disabled_services));
+    println!("  {:<26} {} sincronizados", "Dotfiles enlazados", synced_dotfiles);
+    println!("  {:<26} {} pendientes", "Dotfiles faltantes", missing_dotfiles.len());
+    println!("  {:<26} {} discrepantes", "Dotfiles modificados", divergent_dotfiles.len());
+    println!("  {}", "─".repeat(88));
+
+    let has_changes = !missing_pacman.is_empty()
+        || !missing_aur.is_empty()
+        || !inactive_services.is_empty()
+        || !disabled_services.is_empty()
+        || !missing_dotfiles.is_empty()
+        || !divergent_dotfiles.is_empty();
+
+    if !has_changes {
+        let ok_msg = match lang {
+            Lang::Es => "✔ Todo el sistema está perfectamente sincronizado con el repositorio.",
+            Lang::En => "✔ The entire system is perfectly in sync with the repository.",
+        };
+        println!("\n  \x1b[1;32m{}\x1b[0m\n", ok_msg);
+    } else {
+        let pend_msg = match lang {
+            Lang::Es => "ℹ Hay cambios pendientes de sincronización. Ejecuta 'twili install' para aplicarlos.",
+            Lang::En => "ℹ There are pending synchronization changes. Run 'twili install' to apply them.",
+        };
+        println!("\n  \x1b[1;33m{}\x1b[0m\n", pend_msg);
+    }
+}
+
+fn run_install(dry_run: bool, lang: Lang) {
+    if dry_run {
+        println!("\x1b[33m[Modo simulación / dry-run activo]\x1b[0m");
+        run_delta(lang);
+        return;
+    }
+
+    let manifest_path = match find_manifest() {
+        Some(p) => p,
+        None => {
+            eprintln!("\x1b[31mError: packages.toml no encontrado\x1b[0m");
+            std::process::exit(1);
+        }
+    };
+
+    let content = fs::read_to_string(&manifest_path).unwrap_or_default();
+    let manifest: Manifest = toml::from_str(&content).unwrap();
+    let repo_root = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    let xdg_config = std::env::var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+            PathBuf::from(home).join(".config")
+        });
+
+    let installed_pkgs = get_installed_packages();
+
+    // 1. Install missing pacman packages
+    let mut missing_pacman = Vec::new();
+    if let Some(pkgs) = manifest.packages.as_ref().and_then(|p| p.pacman.as_ref()) {
+        for pkg in pkgs.keys() {
+            if !installed_pkgs.contains(pkg) {
+                missing_pacman.push(pkg.clone());
+            }
+        }
+    }
+    if !missing_pacman.is_empty() {
+        println!("\x1b[1;36mInstalando paquetes pacman:\x1b[0m {}", missing_pacman.join(", "));
+        let mut cmd = Command::new("sudo");
+        cmd.args(["pacman", "-S", "--needed", "--noconfirm"]);
+        cmd.args(&missing_pacman);
+        let status = cmd.status();
+        if let Ok(s) = status {
+            if !s.success() {
+                eprintln!("\x1b[31mError al instalar paquetes pacman.\x1b[0m");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    // 2. Install missing AUR packages
+    let mut missing_aur = Vec::new();
+    if let Some(pkgs) = manifest.packages.as_ref().and_then(|p| p.aur.as_ref()) {
+        for pkg in pkgs.keys() {
+            if !installed_pkgs.contains(pkg) {
+                missing_aur.push(pkg.clone());
+            }
+        }
+    }
+    if !missing_aur.is_empty() {
+        println!("\x1b[1;36mInstalando paquetes AUR:\x1b[0m {}", missing_aur.join(", "));
+        let mut cmd = Command::new("paru");
+        cmd.args(["-S", "--needed", "--noconfirm"]);
+        cmd.args(&missing_aur);
+        let status = cmd.status();
+        if let Ok(s) = status {
+            if !s.success() {
+                eprintln!("\x1b[31mError al instalar paquetes AUR.\x1b[0m");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    // 3. Link dotfiles
+    println!("\x1b[1;36mSincronizando enlaces simbólicos de dotfiles...\x1b[0m");
+    if let Some(dotfiles) = manifest.dotfiles.as_ref() {
+        for entry in dotfiles.values() {
+            let target_str = entry.target
+                .replace("${XDG_CONFIG_HOME}", xdg_config.to_str().unwrap_or(""))
+                .replace("$XDG_CONFIG_HOME", xdg_config.to_str().unwrap_or(""));
+            let target_path = PathBuf::from(target_str);
+            let source_path = repo_root.join(&entry.source);
+
+            if let Some(parent) = target_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+
+            if target_path.is_symlink() || target_path.exists() {
+                if let Ok(dest) = fs::canonicalize(&target_path) {
+                    if let Ok(src_can) = fs::canonicalize(&source_path) {
+                        if dest == src_can {
+                            continue;
+                        }
+                    }
+                }
+                if target_path.is_dir() && !target_path.is_symlink() {
+                    let _ = fs::remove_dir_all(&target_path);
+                } else {
+                    let _ = fs::remove_file(&target_path);
+                }
+            }
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::symlink;
+                if let Err(e) = symlink(&source_path, &target_path) {
+                    eprintln!("  \x1b[31m✖\x1b[0m Fallo al vincular {}: {}", entry.target, e);
+                } else {
+                    println!("  \x1b[32m✔\x1b[0m {}", entry.target);
+                }
+            }
+        }
+    }
+
+    // 4. User services
+    println!("\x1b[1;36mHabilitando y arrancando servicios systemd de usuario...\x1b[0m");
+    if let Some(services) = manifest.services.as_ref().and_then(|s| s.user.as_ref()) {
+        for (svc, state) in services {
+            if state.enabled.unwrap_or(false) {
+                let _ = Command::new("systemctl").args(["--user", "enable", svc]).status();
+            }
+            if state.active.unwrap_or(false) {
+                let _ = Command::new("systemctl").args(["--user", "start", svc]).status();
+            }
+            println!("  \x1b[32m✔\x1b[0m Servicio {}", svc);
+        }
+    }
+
+    // 5. Initialize base theme if missing
+    let current_theme = theme::load_theme_state();
+    if let Some(state) = current_theme {
+        let _ = theme::render_all_templates(&state);
+    } else {
+        let _ = theme::apply_preset("dark");
+    }
+
+    println!("\n  \x1b[1;32m✔ Sistema Twili instalado y sincronizado exitosamente.\x1b[0m\n");
+}
+
 fn main() {
     let cli = Cli::parse();
     let lang = detect_language(cli.lang);
@@ -820,6 +1094,8 @@ fn main() {
             BatteryCommands::Status => show_battery_status(lang),
             BatteryCommands::Threshold { value } => set_battery_threshold(value, lang),
         },
+        Commands::Delta => run_delta(lang),
+        Commands::Install { dry_run } | Commands::Update { dry_run } => run_install(dry_run, lang),
         Commands::Theme { action } => match action {
             ThemeCommands::Mode { mode } => match theme::set_theme_mode(&mode) {
                 Ok(state) => println!("\x1b[32m✔\x1b[0m Modo aplicado: {} (Efectivo: {})", state.mode_override, state.mode),

@@ -406,15 +406,19 @@ fn get_standard_terminal_palette(mode: &str) -> HashMap<&'static str, &'static s
 fn find_templates_dir() -> PathBuf {
     let mut dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     loop {
-        let cand = dir.join("src").join("twili").join("theme").join("templates");
+        let cand = dir.join("templates");
         if cand.is_dir() {
             return cand;
+        }
+        let cand_legacy = dir.join("src").join("twili").join("theme").join("templates");
+        if cand_legacy.is_dir() {
+            return cand_legacy;
         }
         if !dir.pop() {
             break;
         }
     }
-    PathBuf::from("/usr/share/twili/src/twili/theme/templates")
+    PathBuf::from("/usr/share/twili/templates")
 }
 
 pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {

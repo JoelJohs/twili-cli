@@ -2,18 +2,4 @@
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RUST_BIN="$PROJECT_ROOT/target/release/twili"
-
-if [[ -x "$RUST_BIN" ]]; then
-    # Route to Rust if supported command or global flags are passed
-    for arg in "$@"; do
-        if [[ "$arg" == "doctor" ]] || [[ "$arg" == "guard" ]] || [[ "$arg" == "wallpaper" ]] || [[ "$arg" == "battery" ]] || [[ "$arg" == "theme" ]] || [[ "$arg" == "--version" ]] || [[ "$arg" == "-V" ]]; then
-            exec "$RUST_BIN" "$@"
-        fi
-    done
-    if [[ "$#" -eq 0 ]]; then
-        exec "$RUST_BIN" "$@"
-    fi
-fi
-
-exec uv run --project "$PROJECT_ROOT" twili "$@"
+exec "$PROJECT_ROOT/target/release/twili" "$@"
