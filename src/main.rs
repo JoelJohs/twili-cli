@@ -12,7 +12,7 @@ pub enum Lang {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "twili", about = "Twili desktop orchestrator and shell manager")]
+#[command(name = "twili", version, about = "Twili desktop orchestrator and shell manager")]
 struct Cli {
     #[arg(short, long, global = true, value_enum)]
     lang: Option<Lang>,
@@ -25,6 +25,19 @@ struct Cli {
 enum Commands {
     /// Diagnose system dependencies and desktop health
     Doctor,
+    /// Monitor Hyprland windows and pause wallpaper to conserve GPU/battery
+    Guard,
+    /// Wallpaper operations
+    Wallpaper {
+        #[command(subcommand)]
+        action: WallpaperCommands,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum WallpaperCommands {
+    /// Watch Hyprland events and pause animated wallpapers when windows are active
+    Watch,
 }
 
 #[derive(Debug, Deserialize)]
@@ -410,10 +423,128 @@ fn run_doctor(lang: Lang) {
     }
 }
 
+fn find_animated_wallpaper_pid() -> Option<i32> {
+    let entries = fs::read_dir("/proc").ok()?;
+    for entry in entries.flatten() {
+        if let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() {
+            if let Ok(cmdline) = fs::read_to_string(entry.path().join("cmdline")) {
+                if cmdline.contains("skwd-paper") && !cmdline.contains("skwd-paper-still") {
+                    return Some(pid);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn get_active_workspace_window_count() -> i32 {
+    let out = Command::new("hyprctl")
+        .args(["activeworkspace", "-j"])
+        .output();
+    if let Ok(output) = out {
+        if output.status.success() {
+            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&output.stdout) {
+                if let Some(w) = val.get("windows").and_then(|v| v.as_i64()) {
+                    return w as i32;
+                }
+            }
+        }
+    }
+    0
+}
+
+fn get_hyprland_socket2_path() -> Option<PathBuf> {
+    let xdg_runtime = std::env::var("XDG_RUNTIME_DIR")
+        .unwrap_or_else(|_| format!("/run/user/{}", unsafe { libc::getuid() }));
+    let his = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
+    let path = PathBuf::from(xdg_runtime).join("hypr").join(his).join(".socket2.sock");
+    if path.exists() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+fn run_guard() {
+    let socket_path = match get_hyprland_socket2_path() {
+        Some(p) => p,
+        None => {
+            eprintln!("Error: No se encontró el socket de eventos de Hyprland (.socket2.sock)");
+            std::process::exit(1);
+        }
+    };
+
+    println!("Iniciando guardián de wallpaper en Rust...");
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixStream;
+
+    let stream = match UnixStream::connect(&socket_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Error al conectar con {}: {}", socket_path.display(), e);
+            std::process::exit(1);
+        }
+    };
+
+    let mut is_paused = false;
+    let mut last_paused_pid: Option<i32> = None;
+
+    let set_state = |paused: bool, is_p: &mut bool, last_pid: &mut Option<i32>| {
+        if let Some(pid) = find_animated_wallpaper_pid() {
+            if Some(pid) != *last_pid {
+                *is_p = false;
+            }
+            if paused && !*is_p {
+                unsafe {
+                    libc::kill(pid, libc::SIGSTOP);
+                }
+                *is_p = true;
+                *last_pid = Some(pid);
+            } else if !paused && *is_p {
+                unsafe {
+                    libc::kill(pid, libc::SIGCONT);
+                }
+                *is_p = false;
+                *last_pid = None;
+            }
+        }
+    };
+
+    // Estado inicial
+    let initial_windows = get_active_workspace_window_count();
+    set_state(initial_windows > 0, &mut is_paused, &mut last_paused_pid);
+
+    let reader = BufReader::new(stream);
+    for line in reader.lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        if line.starts_with("openwindow>>")
+            || line.starts_with("closewindow>>")
+            || line.starts_with("movewindow>>")
+            || line.starts_with("workspace>>")
+            || line.starts_with("focusedmon>>")
+        {
+            let windows = get_active_workspace_window_count();
+            set_state(windows > 0, &mut is_paused, &mut last_paused_pid);
+        }
+    }
+
+    if is_paused {
+        if let Some(pid) = last_paused_pid {
+            unsafe {
+                libc::kill(pid, libc::SIGCONT);
+            }
+        }
+    }
+}
+
 fn main() {
     let cli = Cli::parse();
     let lang = detect_language(cli.lang);
     match cli.command {
         Commands::Doctor => run_doctor(lang),
+        Commands::Guard | Commands::Wallpaper { action: WallpaperCommands::Watch } => run_guard(),
     }
 }

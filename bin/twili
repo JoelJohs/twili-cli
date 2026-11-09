@@ -2,4 +2,13 @@
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+RUST_BIN="$PROJECT_ROOT/target/release/twili"
+
+if [[ -x "$RUST_BIN" ]]; then
+    # Use native compiled Rust binary if command is supported or flags provided
+    if [[ "$#" -eq 0 ]] || [[ "$1" == "--version" ]] || [[ "$1" == "-V" ]] || [[ "$1" == "doctor" ]] || [[ "$1" == "guard" ]] || [[ "$1" == "wallpaper" ]]; then
+        exec "$RUST_BIN" "$@"
+    fi
+fi
+
 exec uv run --project "$PROJECT_ROOT" twili "$@"
