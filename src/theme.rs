@@ -44,7 +44,7 @@ pub fn save_theme_state(state: &ThemeState) -> Result<(), String> {
     Ok(())
 }
 
-fn hex_to_rgb(hex: &str) -> (f64, f64, f64) {
+pub fn hex_to_rgb(hex: &str) -> (f64, f64, f64) {
     let clean = hex.trim_start_matches('#');
     if clean.len() >= 6 {
         let r = u8::from_str_radix(&clean[0..2], 16).unwrap_or(0) as f64 / 255.0;
@@ -113,12 +113,12 @@ fn srgb_to_lin(c: f64) -> f64 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-fn relative_luminance(hex: &str) -> f64 {
+pub fn relative_luminance(hex: &str) -> f64 {
     let (r, g, b) = hex_to_rgb(hex);
     0.2126 * srgb_to_lin(r) + 0.7152 * srgb_to_lin(g) + 0.0722 * srgb_to_lin(b)
 }
 
-fn contrast_ratio(hex1: &str, hex2: &str) -> f64 {
+pub fn contrast_ratio(hex1: &str, hex2: &str) -> f64 {
     let l1 = relative_luminance(hex1);
     let l2 = relative_luminance(hex2);
     (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
@@ -351,7 +351,7 @@ fn parse_matugen_palette(json_data: &serde_json::Value, req_mode: &str) -> (Stri
     (mode, colors)
 }
 
-fn get_standard_terminal_palette(mode: &str) -> HashMap<&'static str, &'static str> {
+pub fn get_standard_terminal_palette(mode: &str) -> HashMap<&'static str, &'static str> {
     let mut m = HashMap::new();
     if mode == "light" {
         m.insert("background", "#ffffff");
