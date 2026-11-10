@@ -7,6 +7,7 @@ use std::process::Command;
 
 mod theme;
 mod stats;
+mod wallpaper;
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -62,9 +63,28 @@ enum Commands {
 }
 
 #[derive(Subcommand, Debug)]
-enum WallpaperCommands {
+pub enum WallpaperCommands {
     /// Watch Hyprland events and pause animated wallpapers when windows are active
     Watch,
+    /// Scan wallpaper directory, generate thumbnails and compute palettes
+    Scan {
+        /// Custom wallpaper directory path
+        #[arg(short, long)]
+        dir: Option<PathBuf>,
+    },
+    /// Print wallpaper catalog in JSON format
+    List,
+    /// Set active wallpaper and apply matching theme
+    Set {
+        /// Path to wallpaper image or video
+        path: PathBuf,
+        /// Color scheme mode (dark, light, auto)
+        #[arg(short, long, default_value = "auto")]
+        mode: String,
+        /// Material You scheme type (e.g. scheme-tonal-spot, scheme-content, scheme-neutral)
+        #[arg(short, long)]
+        scheme: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1092,7 +1112,28 @@ fn main() {
     let lang = detect_language(cli.lang);
     match cli.command {
         Commands::Doctor => run_doctor(lang),
-        Commands::Guard | Commands::Wallpaper { action: WallpaperCommands::Watch } => run_guard(),
+        Commands::Guard => run_guard(),
+        Commands::Wallpaper { action } => match action {
+            WallpaperCommands::Watch => run_guard(),
+            WallpaperCommands::Scan { dir } => {
+                if let Err(e) = wallpaper::scan_wallpapers(dir.as_deref()) {
+                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                    std::process::exit(1);
+                }
+            }
+            WallpaperCommands::List => {
+                if let Err(e) = wallpaper::list_wallpapers() {
+                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                    std::process::exit(1);
+                }
+            }
+            WallpaperCommands::Set { path, mode, scheme } => {
+                if let Err(e) = wallpaper::set_wallpaper(&path, &mode, scheme.as_deref()) {
+                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                    std::process::exit(1);
+                }
+            }
+        },
         Commands::Battery { action } => match action.unwrap_or(BatteryCommands::Status) {
             BatteryCommands::Status => show_battery_status(lang),
             BatteryCommands::Threshold { value } => set_battery_threshold(value, lang),
@@ -1123,7 +1164,7 @@ fn main() {
                     theme::load_theme_state().and_then(|s| s.wallpaper_path.map(PathBuf::from))
                 });
                 match wall_path {
-                    Some(p) if p.is_file() => match theme::apply_theme_from_wallpaper(&p, &mode) {
+                    Some(p) if p.is_file() => match theme::apply_theme_from_wallpaper(&p, &mode, None) {
                         Ok(state) => println!("\x1b[32m✔\x1b[0m Tema aplicado desde wallpaper: {} (Modo: {})", p.display(), state.mode),
                         Err(e) => {
                             eprintln!("\x1b[31mError:\x1b[0m {}", e);

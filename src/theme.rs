@@ -553,6 +553,7 @@ pub fn extract_thumbnail_if_animated(wall_path: &Path) -> PathBuf {
 pub fn apply_theme_from_wallpaper(
     wall_path: &Path,
     mode_arg: &str,
+    scheme_type: Option<&str>,
 ) -> Result<ThemeState, String> {
     let current_state = load_theme_state();
     let mode_override = current_state
@@ -569,17 +570,23 @@ pub fn apply_theme_from_wallpaper(
     };
 
     let target_img = extract_thumbnail_if_animated(wall_path);
+    let mut args = vec![
+        "image",
+        target_img.to_str().unwrap(),
+        "-m",
+        req_mode,
+        "-j",
+        "hex",
+        "--source-color-index",
+        "0",
+    ];
+    if let Some(st) = scheme_type {
+        args.push("-t");
+        args.push(st);
+    }
+
     let output = Command::new("matugen")
-        .args([
-            "image",
-            target_img.to_str().unwrap(),
-            "-m",
-            req_mode,
-            "-j",
-            "hex",
-            "--source-color-index",
-            "0",
-        ])
+        .args(&args)
         .output()
         .map_err(|e| format!("Fallo al ejecutar matugen: {}", e))?;
 
@@ -633,7 +640,7 @@ pub fn apply_preset(name: &str) -> Result<ThemeState, String> {
             if let Some(wp) = s.wallpaper_path {
                 let p = PathBuf::from(wp);
                 if p.is_file() {
-                    return apply_theme_from_wallpaper(&p, "smart");
+                    return apply_theme_from_wallpaper(&p, "smart", None);
                 }
             }
         }
@@ -742,7 +749,7 @@ pub fn set_theme_mode(mode: &str) -> Result<ThemeState, String> {
     if let Some(wp) = &state.wallpaper_path {
         let p = PathBuf::from(wp);
         if p.is_file() {
-            return apply_theme_from_wallpaper(&p, &clean);
+            return apply_theme_from_wallpaper(&p, &clean, None);
         }
     }
 
