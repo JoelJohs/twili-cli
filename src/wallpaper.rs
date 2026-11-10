@@ -21,6 +21,8 @@ pub struct WallpaperEntry {
     pub mtime: u64,
     #[serde(default)]
     pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette: Option<HashMap<String, String>>,
 }
 
 pub fn get_cache_dir() -> PathBuf {
@@ -34,11 +36,24 @@ pub fn get_cache_dir() -> PathBuf {
 }
 
 pub fn get_thumbs_dir() -> PathBuf {
-    get_cache_dir().join("thumbs")
+    let thumbs = get_cache_dir().join("thumbnails");
+    if !thumbs.exists() {
+        let old = get_cache_dir().join("thumbs");
+        if old.is_dir() {
+            #[cfg(unix)]
+            let _ = std::os::unix::fs::symlink(&old, &thumbs);
+        }
+    }
+    thumbs
 }
 
 pub fn get_catalog_file() -> PathBuf {
     get_cache_dir().join("wallpapers.json")
+}
+
+pub fn get_raw_wallpapers_dir() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join("Pictures").join("raw")
 }
 
 pub fn get_default_wallpapers_dir() -> PathBuf {
@@ -376,6 +391,8 @@ pub fn scan_wallpapers(dir_opt: Option<&Path>) -> Result<Vec<WallpaperEntry>, St
         let (suggested_scheme, suggested_mode, dominant_color) =
             compute_chromatic_properties(&sample_img);
 
+        let palette = extract_matugen_palette(&thumb_path, &suggested_mode, Some(&suggested_scheme));
+
         let entry = WallpaperEntry {
             id,
             path: canonical_str,
@@ -387,6 +404,7 @@ pub fn scan_wallpapers(dir_opt: Option<&Path>) -> Result<Vec<WallpaperEntry>, St
             dominant_color,
             mtime,
             size,
+            palette,
         };
 
         result_entries.push(entry);
@@ -532,4 +550,464 @@ pub fn set_wallpaper(
     );
 
     Ok(())
+}
+
+pub fn extract_matugen_palette(
+    thumb_path: &Path,
+    mode: &str,
+    scheme: Option<&str>,
+) -> Option<HashMap<String, String>> {
+    let path_str = thumb_path.to_str()?;
+    let mut args = vec![
+        "image",
+        path_str,
+        "-m",
+        mode,
+        "-j",
+        "hex",
+        "--source-color-index",
+        "0",
+    ];
+    if let Some(s) = scheme {
+        args.push("-t");
+        args.push(s);
+    }
+
+    let output = Command::new("matugen").args(&args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    let json_data: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let (_resolved_mode, colors) = crate::theme::parse_matugen_palette(&json_data, mode);
+    Some(colors)
+}
+
+#[derive(Debug)]
+struct VideoInfo {
+    width: u32,
+    height: u32,
+    codec: String,
+    fps: f64,
+}
+
+fn inspect_video(path: &Path) -> Result<VideoInfo, String> {
+    let path_str = path.to_str().ok_or_else(|| "Ruta no válida".to_string())?;
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,codec_name,r_frame_rate",
+            "-of",
+            "json",
+            path_str,
+        ])
+        .output()
+        .map_err(|e| format!("Fallo al invocar ffprobe: {}", e))?;
+
+    if !output.status.success() {
+        return Err(format!(
+            "ffprobe error: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+
+    let val: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("Error decodificando json de ffprobe: {}", e))?;
+
+    let stream = val
+        .get("streams")
+        .and_then(|s| s.get(0))
+        .ok_or_else(|| "No se encontró stream de video en el archivo".to_string())?;
+
+    let width = stream.get("width").and_then(|w| w.as_u64()).unwrap_or(0) as u32;
+    let height = stream.get("height").and_then(|h| h.as_u64()).unwrap_or(0) as u32;
+    let codec = stream
+        .get("codec_name")
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .to_lowercase();
+
+    let mut fps = 30.0;
+    if let Some(fps_str) = stream.get("r_frame_rate").and_then(|f| f.as_str()) {
+        if let Some((num, den)) = fps_str.split_once('/') {
+            if let (Ok(n), Ok(d)) = (num.parse::<f64>(), den.parse::<f64>()) {
+                if d > 0.0 {
+                    fps = n / d;
+                }
+            }
+        } else if let Ok(f) = fps_str.parse::<f64>() {
+            fps = f;
+        }
+    }
+
+    Ok(VideoInfo {
+        width,
+        height,
+        codec,
+        fps,
+    })
+}
+
+fn transcode_video(
+    src_path: &Path,
+    dest_path: &Path,
+    target_fps: &str,
+) -> Result<bool, String> {
+    if let Some(parent) = dest_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+
+    let temp_dest = dest_path.with_extension(format!("tmp.transcode.{}.mp4", std::process::id()));
+
+    // 1. Try hardware-accelerated VA-API encoding over /dev/dri/renderD128 if available
+    let mut vaapi_success = false;
+    let render_node = Path::new("/dev/dri/renderD128");
+    if render_node.exists() {
+        let status = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-init_hw_device",
+                "vaapi=va:/dev/dri/renderD128",
+                "-filter_hw_device",
+                "va",
+                "-i",
+                src_path.to_str().unwrap(),
+                "-vf",
+                "format=nv12,hwupload,scale_vaapi=w=1920:h=-2",
+                "-c:v",
+                "h264_vaapi",
+                "-b:v",
+                "5M",
+                "-r",
+                target_fps,
+                "-an",
+                temp_dest.to_str().unwrap(),
+            ])
+            .status();
+
+        if let Ok(s) = status {
+            if s.success() && temp_dest.is_file() {
+                vaapi_success = true;
+            } else {
+                let _ = fs::remove_file(&temp_dest);
+            }
+        }
+    }
+
+    // 2. Clean fallback to libx264 with -preset fast -crf 20
+    if !vaapi_success {
+        // shortcut: libx264 software encoder fallback when VA-API DRM node is absent or restricted
+        let status = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-i",
+                src_path.to_str().unwrap(),
+                "-vf",
+                "scale=1920:-2",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-crf",
+                "20",
+                "-r",
+                target_fps,
+                "-an",
+                temp_dest.to_str().unwrap(),
+            ])
+            .status()
+            .map_err(|e| format!("Fallo al invocar ffmpeg (libx264 fallback): {}", e))?;
+
+        if !status.success() || !temp_dest.is_file() {
+            let _ = fs::remove_file(&temp_dest);
+            return Err("Falló la transcodificación de video con ffmpeg".to_string());
+        }
+    }
+
+    if let Err(_e) = fs::rename(&temp_dest, dest_path) {
+        fs::copy(&temp_dest, dest_path)
+            .map_err(|ce| format!("Error moviendo video transcodificado: {}", ce))?;
+        let _ = fs::remove_file(&temp_dest);
+    }
+
+    Ok(vaapi_success)
+}
+
+fn move_file(from: &Path, to: &Path) -> Result<(), String> {
+    if let Some(parent) = to.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if fs::rename(from, to).is_err() {
+        fs::copy(from, to).map_err(|e| format!("Error copiando {}: {}", from.display(), e))?;
+        fs::remove_file(from).map_err(|e| format!("Error eliminando {}: {}", from.display(), e))?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IngestSummary {
+    pub total: usize,
+    pub imported: usize,
+    pub transcoded: usize,
+    pub errors: usize,
+    pub details: Vec<IngestDetail>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IngestDetail {
+    pub filename: String,
+    pub destination: String,
+    pub r#type: String,
+    pub transcoded: bool,
+    pub success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+pub fn ingest_wallpapers(
+    source_opt: Option<&Path>,
+    dest_opt: Option<&Path>,
+    json_output: bool,
+) -> Result<IngestSummary, String> {
+    let source_dir = source_opt
+        .map(PathBuf::from)
+        .unwrap_or_else(get_raw_wallpapers_dir);
+    let dest_dir = dest_opt
+        .map(PathBuf::from)
+        .unwrap_or_else(get_default_wallpapers_dir);
+
+    fs::create_dir_all(&source_dir).map_err(|e| format!("No se pudo crear origen: {}", e))?;
+    fs::create_dir_all(&dest_dir).map_err(|e| format!("No se pudo crear destino: {}", e))?;
+
+    let thumbs_dir = get_thumbs_dir();
+    fs::create_dir_all(&thumbs_dir).map_err(|e| format!("No se pudo crear miniaturas: {}", e))?;
+
+    // Load existing catalog
+    let catalog_path = get_catalog_file();
+    let mut catalog_map: HashMap<String, WallpaperEntry> = HashMap::new();
+    if let Ok(content) = fs::read_to_string(&catalog_path) {
+        if let Ok(entries) = serde_json::from_str::<Vec<WallpaperEntry>>(&content) {
+            for entry in entries {
+                catalog_map.insert(entry.path.clone(), entry);
+            }
+        }
+    }
+
+    let mut raw_files = Vec::new();
+    if let Ok(entries) = fs::read_dir(&source_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() && is_supported_wallpaper(&p).is_some() {
+                raw_files.push(p);
+            }
+        }
+    }
+    raw_files.sort();
+
+    let total = raw_files.len();
+    if !json_output {
+        println!("twili wallpaper ingest: {} archivos detectados en {}", total, source_dir.display());
+    }
+
+    let mut summary = IngestSummary {
+        total,
+        imported: 0,
+        transcoded: 0,
+        errors: 0,
+        details: Vec::with_capacity(total),
+    };
+
+    for (idx, raw_file) in raw_files.iter().enumerate() {
+        let (kind, _) = is_supported_wallpaper(raw_file).unwrap();
+        let stem = raw_file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("wallpaper");
+        let filename = raw_file
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("wallpaper")
+            .to_string();
+
+        let mut transcoded = false;
+        let final_dest: PathBuf;
+
+        if kind == "video" {
+            let info_res = inspect_video(raw_file);
+            let needs_transcode = match &info_res {
+                Ok(info) => {
+                    info.width > 1920 || info.height > 1080 || info.codec != "h264" || info.fps > 60.0
+                }
+                Err(_) => true,
+            };
+
+            let fps_target = match &info_res {
+                Ok(info) if info.fps >= 45.0 => "60",
+                _ => "30",
+            };
+
+            let dest_name = format!("{}.mp4", stem);
+            final_dest = dest_dir.join(&dest_name);
+
+            if needs_transcode {
+                if !json_output {
+                    println!("[{}/{}] Transcodificando video {} -> {}", idx + 1, total, filename, dest_name);
+                }
+                match transcode_video(raw_file, &final_dest, fps_target) {
+                    Ok(vaapi) => {
+                        transcoded = true;
+                        summary.transcoded += 1;
+                        if !json_output {
+                            println!("  ✓ Transcodificado con éxito ({})", if vaapi { "VA-API" } else { "libx264" });
+                        }
+                        let _ = fs::remove_file(raw_file);
+                    }
+                    Err(e) => {
+                        summary.errors += 1;
+                        summary.details.push(IngestDetail {
+                            filename,
+                            destination: final_dest.to_string_lossy().to_string(),
+                            r#type: kind.to_string(),
+                            transcoded: false,
+                            success: false,
+                            error: Some(e),
+                        });
+                        continue;
+                    }
+                }
+            } else {
+                if !json_output {
+                    println!("[{}/{}] Moviendo video optimizado {}", idx + 1, total, filename);
+                }
+                if let Err(e) = move_file(raw_file, &final_dest) {
+                    summary.errors += 1;
+                    summary.details.push(IngestDetail {
+                        filename,
+                        destination: final_dest.to_string_lossy().to_string(),
+                        r#type: kind.to_string(),
+                        transcoded: false,
+                        success: false,
+                        error: Some(e),
+                    });
+                    continue;
+                }
+            }
+        } else {
+            // Image
+            let dest_name = raw_file.file_name().unwrap();
+            final_dest = dest_dir.join(dest_name);
+            if !json_output {
+                println!("[{}/{}] Procesando imagen {}", idx + 1, total, filename);
+            }
+            if let Err(e) = move_file(raw_file, &final_dest) {
+                summary.errors += 1;
+                summary.details.push(IngestDetail {
+                    filename,
+                    destination: final_dest.to_string_lossy().to_string(),
+                    r#type: kind.to_string(),
+                    transcoded: false,
+                    success: false,
+                    error: Some(e),
+                });
+                continue;
+            }
+        }
+
+        // Generate thumbnail & extract chromatic properties
+        let canonical_str = final_dest
+            .canonicalize()
+            .unwrap_or_else(|_| final_dest.clone())
+            .to_string_lossy()
+            .to_string();
+        let id = compute_file_id(&final_dest);
+        let thumb_path = thumbs_dir.join(format!("{}.webp", id));
+        let thumb_str = thumb_path.to_string_lossy().to_string();
+
+        let sample_img = if kind == "video" {
+            if let Err(e) = generate_video_thumbnail(&final_dest, &thumb_path) {
+                eprintln!("Advertencia: thumbnail de video falló para {}: {}", final_dest.display(), e);
+            }
+            image::open(&thumb_path)
+                .ok()
+                .map(|img| img.resize_exact(128, 128, image::imageops::FilterType::Triangle).to_rgb8())
+        } else {
+            match image::open(&final_dest) {
+                Ok(img) => {
+                    let thumb = img.thumbnail(360, 200);
+                    let _ = thumb.save(&thumb_path);
+                    Some(thumb.resize_exact(128, 128, image::imageops::FilterType::Triangle).to_rgb8())
+                }
+                Err(_) => None,
+            }
+        };
+
+        let (suggested_scheme, suggested_mode, dominant_color) = if let Some(ref s) = sample_img {
+            compute_chromatic_properties(s)
+        } else {
+            ("scheme-tonal-spot".to_string(), "dark".to_string(), "#1a1b26".to_string())
+        };
+
+        let palette = extract_matugen_palette(&thumb_path, &suggested_mode, Some(&suggested_scheme));
+
+        let meta = fs::metadata(&final_dest).ok();
+        let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let mtime = meta
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        let entry = WallpaperEntry {
+            id,
+            path: canonical_str.clone(),
+            thumb: thumb_str,
+            name: stem.to_string(),
+            r#type: kind.to_string(),
+            suggested_scheme,
+            suggested_mode,
+            dominant_color,
+            mtime,
+            size,
+            palette,
+        };
+
+        catalog_map.insert(canonical_str, entry);
+        summary.imported += 1;
+        summary.details.push(IngestDetail {
+            filename,
+            destination: final_dest.to_string_lossy().to_string(),
+            r#type: kind.to_string(),
+            transcoded,
+            success: true,
+            error: None,
+        });
+    }
+
+    // Save updated catalog
+    let mut catalog_entries: Vec<WallpaperEntry> = catalog_map.into_values().collect();
+    catalog_entries.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let cache_dir = get_cache_dir();
+    let tmp_path = cache_dir.join(format!("wallpapers.json.tmp.{}", std::process::id()));
+    if let Ok(bytes) = serde_json::to_vec_pretty(&catalog_entries) {
+        if fs::write(&tmp_path, bytes).is_ok() {
+            let _ = fs::rename(&tmp_path, &catalog_path);
+        }
+    }
+
+    if json_output {
+        let json_str = serde_json::to_string(&summary).unwrap_or_else(|_| "{}".to_string());
+        println!("{}", json_str);
+    } else {
+        println!(
+            "twili wallpaper ingest: Finalizado. {} importados ({} transcodificados), {} errores.",
+            summary.imported, summary.transcoded, summary.errors
+        );
+    }
+
+    Ok(summary)
 }

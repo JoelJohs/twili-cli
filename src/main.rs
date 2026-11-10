@@ -74,6 +74,19 @@ pub enum WallpaperCommands {
     },
     /// Print wallpaper catalog in JSON format
     List,
+    /// Ingest and optimize raw wallpapers into library
+    #[command(alias = "convert")]
+    Ingest {
+        /// Source directory containing raw images/videos (default: ~/Pictures/raw)
+        #[arg(short, long)]
+        source: Option<PathBuf>,
+        /// Destination wallpapers directory (default: ~/Pictures/Wallpapers)
+        #[arg(short, long)]
+        dest: Option<PathBuf>,
+        /// Output progress and summary as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Set active wallpaper and apply matching theme
     Set {
         /// Path to wallpaper image or video
@@ -1125,6 +1138,12 @@ fn main() {
             }
             WallpaperCommands::List => {
                 if let Err(e) = wallpaper::list_wallpapers() {
+                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                    std::process::exit(1);
+                }
+            }
+            WallpaperCommands::Ingest { source, dest, json } => {
+                if let Err(e) = wallpaper::ingest_wallpapers(source.as_deref(), dest.as_deref(), json) {
                     eprintln!("\x1b[31mError:\x1b[0m {}", e);
                     std::process::exit(1);
                 }

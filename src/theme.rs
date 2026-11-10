@@ -279,7 +279,7 @@ fn synthesize_ansi_palette(
     palette
 }
 
-fn parse_matugen_palette(json_data: &serde_json::Value, req_mode: &str) -> (String, HashMap<String, String>) {
+pub(crate) fn parse_matugen_palette(json_data: &serde_json::Value, req_mode: &str) -> (String, HashMap<String, String>) {
     let mode = req_mode.to_string();
     let is_dark = mode == "dark";
 
