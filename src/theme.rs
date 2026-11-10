@@ -529,6 +529,12 @@ pub fn extract_thumbnail_if_animated(wall_path: &Path) -> PathBuf {
         .unwrap_or_default();
 
     if ext == "mp4" || ext == "webm" || ext == "mkv" || ext == "gif" {
+        let id = crate::wallpaper::compute_file_id(wall_path);
+        let twili_thumb = crate::wallpaper::get_thumbs_dir().join(format!("{}.webp", id));
+        if twili_thumb.is_file() {
+            return twili_thumb;
+        }
+
         let thumb_path = get_state_dir().join("wallpaper_thumbnail.jpg");
         if let Some(p) = thumb_path.parent() {
             let _ = fs::create_dir_all(p);
@@ -556,17 +562,30 @@ pub fn apply_theme_from_wallpaper(
     scheme_type: Option<&str>,
 ) -> Result<ThemeState, String> {
     let current_state = load_theme_state();
+
+    // Inhibit redundant background apply (e.g. from skwd generic postProcessing)
+    if (mode_arg == "smart" || mode_arg == "auto") && scheme_type.is_none() {
+        if let Some(ref state) = current_state {
+            if let Some(ref wp) = state.wallpaper_path {
+                if Path::new(wp) == wall_path {
+                    eprintln!("Inhibiendo llamada redundante de post-procesado para '{}'", wall_path.display());
+                    return Ok(state.clone());
+                }
+            }
+        }
+    }
+
     let mode_override = current_state
         .as_ref()
         .map(|s| s.mode_override.clone())
         .unwrap_or_else(|| "auto".into());
 
-    let req_mode = if mode_override == "dark" || mode_override == "light" {
-        mode_override.as_str()
-    } else if mode_arg == "smart" || mode_arg == "auto" {
-        "dark"
-    } else {
+    let req_mode = if mode_arg == "dark" || mode_arg == "light" {
         mode_arg
+    } else if mode_override == "dark" || mode_override == "light" {
+        mode_override.as_str()
+    } else {
+        "dark"
     };
 
     let target_img = extract_thumbnail_if_animated(wall_path);
@@ -615,10 +634,16 @@ pub fn apply_theme_from_wallpaper(
         )
     };
 
+    let new_mode_override = if mode_arg == "dark" || mode_arg == "light" {
+        mode_arg.to_string()
+    } else {
+        mode_override
+    };
+
     let new_state = ThemeState {
         version: 1,
         mode: resolved_mode,
-        mode_override,
+        mode_override: new_mode_override,
         preset: "auto".into(),
         wallpaper_path: Some(wall_path.to_string_lossy().to_string()),
         timestamp: now_str,

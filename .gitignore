@@ -15,3 +15,5 @@ build/
 target/
 bun.lock
 .agents/
+*.pkg.tar.zst
+packaging/local/

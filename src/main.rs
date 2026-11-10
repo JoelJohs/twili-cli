@@ -114,6 +114,8 @@ enum ThemeCommands {
         wallpaper: Option<PathBuf>,
         #[arg(short, long, default_value = "smart")]
         mode: String,
+        #[arg(short, long)]
+        scheme: Option<String>,
     },
 }
 
@@ -1159,13 +1161,13 @@ fn main() {
                     std::process::exit(1);
                 }
             },
-            ThemeCommands::Apply { wallpaper, mode } => {
+            ThemeCommands::Apply { wallpaper, mode, scheme } => {
                 let wall_path = wallpaper.or_else(|| {
                     theme::load_theme_state().and_then(|s| s.wallpaper_path.map(PathBuf::from))
                 });
                 match wall_path {
-                    Some(p) if p.is_file() => match theme::apply_theme_from_wallpaper(&p, &mode, None) {
-                        Ok(state) => println!("\x1b[32m✔\x1b[0m Tema aplicado desde wallpaper: {} (Modo: {})", p.display(), state.mode),
+                    Some(p) if p.is_file() => match theme::apply_theme_from_wallpaper(&p, &mode, scheme.as_deref()) {
+                        Ok(state) => println!("\x1b[32m✔\x1b[0m Tema aplicado desde wallpaper: {} (Modo: {}, Esquema: {})", p.display(), state.mode, scheme.unwrap_or("scheme-tonal-spot".into())),
                         Err(e) => {
                             eprintln!("\x1b[31mError:\x1b[0m {}", e);
                             std::process::exit(1);

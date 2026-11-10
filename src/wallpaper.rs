@@ -51,7 +51,7 @@ pub fn get_default_wallpapers_dir() -> PathBuf {
     }
 }
 
-fn compute_file_id(path: &Path) -> String {
+pub fn compute_file_id(path: &Path) -> String {
     let mut hasher = DefaultHasher::new();
     path.to_string_lossy().hash(&mut hasher);
     format!("{:016x}", hasher.finish())
@@ -444,8 +444,10 @@ pub fn set_wallpaper(
     if let Ok(content) = fs::read_to_string(&catalog_path) {
         if let Ok(entries) = serde_json::from_str::<Vec<WallpaperEntry>>(&content) {
             let canon_str = canonical.to_string_lossy();
+            let stem = canonical.file_stem().and_then(|s| s.to_str()).unwrap_or("");
             for e in entries {
-                if e.path == canon_str {
+                let e_stem = Path::new(&e.path).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                if e.path == canon_str || (!stem.is_empty() && stem == e_stem) {
                     matching_entry = Some(e);
                     break;
                 }
@@ -490,13 +492,32 @@ pub fn set_wallpaper(
         }
     }
 
-    // 2. Theming: Use thumbnail if video, or original path if static image
+    // 2. Theming: Use thumbnail if video (never raw video), or original path if static image
     let theme_source = if kind == "video" {
-        matching_entry
+        let entry_thumb = matching_entry
             .as_ref()
             .map(|e| PathBuf::from(&e.thumb))
-            .filter(|p| p.is_file())
-            .unwrap_or_else(|| canonical.clone())
+            .filter(|p| p.is_file());
+
+        match entry_thumb {
+            Some(p) => p,
+            None => {
+                let id = compute_file_id(&canonical);
+                let thumb_path = get_thumbs_dir().join(format!("{}.webp", id));
+                if !thumb_path.is_file() {
+                    let _ = fs::create_dir_all(get_thumbs_dir());
+                    let _ = generate_video_thumbnail(&canonical, &thumb_path);
+                }
+                if thumb_path.is_file() {
+                    thumb_path
+                } else {
+                    return Err(format!(
+                        "No se pudo generar miniatura para el video: {}",
+                        canonical.display()
+                    ));
+                }
+            }
+        }
     } else {
         canonical.clone()
     };
