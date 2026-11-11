@@ -137,6 +137,12 @@ struct Manifest {
     packages: Option<PackagesSection>,
     services: Option<ServicesSection>,
     dotfiles: Option<HashMap<String, DotfileEntry>>,
+    directories: Option<DirectoriesSection>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DirectoriesSection {
+    paths: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -458,6 +464,30 @@ fn run_doctor(lang: Lang) {
             }
         },
     });
+
+    // 6. User directories
+    if let Some(dirs) = manifest.directories.as_ref().and_then(|d| d.paths.as_ref()) {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        for p in dirs {
+            let expanded = p.replace("$HOME", &home).replace("${HOME}", &home);
+            let dir_path = PathBuf::from(&expanded);
+            let is_ok = dir_path.is_dir();
+            checks.push(DiagnosticCheck {
+                category: "directory",
+                item: p.clone(),
+                expected: "directory exists".into(),
+                actual: if is_ok { "directory exists".into() } else { "missing".into() },
+                is_ok,
+                detail: expanded,
+                remediation: if is_ok { None } else {
+                    match lang {
+                        Lang::Es => Some("Ejecuta 'twili install' para crear los directorios".into()),
+                        Lang::En => Some("Run 'twili install' to create missing directories".into()),
+                    }
+                },
+            });
+        }
+    }
 
     // Output formatting
     let (title, col_cat, col_item, col_exp, col_act) = match lang {
@@ -935,6 +965,17 @@ fn run_delta(lang: Lang) {
         }
     }
 
+    let mut missing_directories = Vec::new();
+    if let Some(dirs) = manifest.directories.as_ref().and_then(|d| d.paths.as_ref()) {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        for p in dirs {
+            let expanded = p.replace("$HOME", &home).replace("${HOME}", &home);
+            if !Path::new(&expanded).is_dir() {
+                missing_directories.push(p.clone());
+            }
+        }
+    }
+
     let (title, col_cat, col_det) = match lang {
         Lang::Es => ("Deltas de Configuración del Sistema (Delta)", "Categoría", "Detalle"),
         Lang::En => ("System Configuration Deltas (Delta)", "Category", "Detail"),
@@ -959,6 +1000,7 @@ fn run_delta(lang: Lang) {
     println!("  {:<26} {} sincronizados", "Dotfiles enlazados", synced_dotfiles);
     println!("  {:<26} {} pendientes", "Dotfiles faltantes", missing_dotfiles.len());
     println!("  {:<26} {} discrepantes", "Dotfiles modificados", divergent_dotfiles.len());
+    println!("  {:<26} {}", "Directorios pendientes", fmt_list(&missing_directories));
     println!("  {}", "─".repeat(88));
 
     let has_changes = !missing_pacman.is_empty()
@@ -966,7 +1008,8 @@ fn run_delta(lang: Lang) {
         || !inactive_services.is_empty()
         || !disabled_services.is_empty()
         || !missing_dotfiles.is_empty()
-        || !divergent_dotfiles.is_empty();
+        || !divergent_dotfiles.is_empty()
+        || !missing_directories.is_empty();
 
     if !has_changes {
         let ok_msg = match lang {
@@ -1117,6 +1160,25 @@ fn run_install(dry_run: bool, lang: Lang) {
         let _ = theme::render_all_templates(&state);
     } else {
         let _ = theme::apply_preset("dark");
+    }
+
+    // 6. Ensure user directories
+    if let Some(dirs) = manifest.directories.as_ref().and_then(|d| d.paths.as_ref()) {
+        println!("\x1b[1;36mCreando estructura de directorios de usuario...\x1b[0m");
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        for p in dirs {
+            let expanded = p.replace("$HOME", &home).replace("${HOME}", &home);
+            let dir_path = PathBuf::from(&expanded);
+            if !dir_path.exists() {
+                if let Err(e) = fs::create_dir_all(&dir_path) {
+                    eprintln!("  \x1b[31m✖\x1b[0m Error creando {}: {}", dir_path.display(), e);
+                } else {
+                    println!("  \x1b[32m✔\x1b[0m {}", dir_path.display());
+                }
+            } else {
+                println!("  \x1b[32m✔\x1b[0m {} (existente)", dir_path.display());
+            }
+        }
     }
 
     println!("\n  \x1b[1;32m✔ Sistema Twili instalado y sincronizado exitosamente.\x1b[0m\n");
