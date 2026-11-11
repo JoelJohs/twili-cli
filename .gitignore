@@ -1,19 +1,41 @@
+# Archivos temporales, logs y sistema
 *.log
 *.tmp
 *.temp
+.DS_Store
+Thumbs.db
+
+# Variables de entorno y secretos locales
 .env
+.env.*
+!.env.example
+
+# Entornos virtuales y dependencias (cualquier nivel)
 .venv/
 venv/
-node_modules/
-__pycache__/
-*.pyc
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
+**/node_modules/
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+**/.ruff_cache/
+**/.mypy_cache/
+
+# Artefactos de compilación y empaquetado
 dist/
 build/
 target/
 bun.lock
-.agents/
 *.pkg.tar.zst
 packaging/local/
+
+# Repositorios y proyectos de ejemplo (evita subir clones, previews o fixtures)
+**/examples/
+**/example-*/
+**/sample-*/
+**/projects/
+**/gallery/
+**/preview/
+**/demo/
+**/demos/
+**/.git/
+
