@@ -1,7 +1,10 @@
 use image::{ImageBuffer, Rgb};
 use std::fs;
+use std::sync::Mutex;
 use tempfile::tempdir;
-use twili::wallpaper::{compute_file_id, scan_wallpapers, WallpaperEntry};
+use twili::wallpaper::{compute_file_id, ingest_wallpapers, scan_wallpapers, WallpaperEntry};
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn test_wallpaper_compute_file_id_deterministic() {
@@ -15,6 +18,7 @@ fn test_wallpaper_compute_file_id_deterministic() {
 
 #[test]
 fn test_wallpaper_scan_pipeline_and_catalog_json_structure() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
     let temp_cache = tempdir().expect("tempdir for cache failed");
     let temp_walls = tempdir().expect("tempdir for wallpapers failed");
 
@@ -82,4 +86,42 @@ fn test_wallpaper_scan_pipeline_and_catalog_json_structure() {
     let cached_entries = cached_scan.unwrap();
     assert_eq!(cached_entries.len(), 2);
     assert_eq!(cached_entries[0].id, entries[0].id);
+}
+
+#[test]
+fn test_wallpaper_ingest_pipeline_contract() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let temp_cache = tempdir().expect("tempdir for cache failed");
+    let temp_raw = tempdir().expect("tempdir for raw failed");
+    let temp_dest = tempdir().expect("tempdir for dest failed");
+
+    std::env::set_var("XDG_CACHE_HOME", temp_cache.path());
+
+    let img_path = temp_raw.path().join("neon_city.png");
+    let img: ImageBuffer<Rgb<u8>, Vec<u8>> =
+        ImageBuffer::from_pixel(400, 300, Rgb([180, 80, 240]));
+    img.save(&img_path).expect("failed to save raw image");
+
+    let summary = ingest_wallpapers(Some(temp_raw.path()), Some(temp_dest.path()), true)
+        .expect("ingest_wallpapers failed");
+
+    assert_eq!(summary.total, 1, "Total files processed mismatch");
+    assert_eq!(summary.imported, 1, "Imported files count mismatch");
+    assert_eq!(summary.errors, 0, "Errors count mismatch");
+    assert!(!img_path.exists(), "Raw file should be removed after ingest");
+    assert!(
+        temp_dest.path().join("neon_city.png").is_file(),
+        "File should exist in the destination Wallpapers directory"
+    );
+
+    let catalog_file = temp_cache.path().join("twili").join("wallpapers.json");
+    assert!(catalog_file.is_file(), "wallpapers.json must exist in cache");
+    let content = fs::read_to_string(&catalog_file).expect("failed to read wallpapers.json");
+    let entries: Vec<WallpaperEntry> =
+        serde_json::from_str(&content).expect("failed to parse catalog JSON");
+    assert_eq!(entries.len(), 1);
+    assert!(
+        std::path::Path::new(&entries[0].thumb).is_file(),
+        "Generated WebP thumbnail must exist on disk"
+    );
 }
