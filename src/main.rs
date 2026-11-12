@@ -590,6 +590,49 @@ fn get_hyprland_socket2_path() -> Option<PathBuf> {
     }
 }
 
+fn is_ac_online() -> bool {
+    if let Ok(entries) = fs::read_dir("/sys/class/power_supply") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("AC") || name.starts_with("ADP") {
+                if let Ok(s) = fs::read_to_string(entry.path().join("online")) {
+                    return s.trim() == "1";
+                }
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir("/sys/class/power_supply") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("BAT") {
+                if let Ok(s) = fs::read_to_string(entry.path().join("status")) {
+                    let status = s.trim();
+                    if status != "Discharging" {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_auto_power_profile_enabled() -> bool {
+    let state_dir = std::env::var("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+            PathBuf::from(home).join(".local/state")
+        });
+    let config_path = state_dir.join("twili/config.json");
+    if let Ok(content) = fs::read_to_string(config_path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
+            return val.get("autoPowerProfile").and_then(|v| v.as_bool()).unwrap_or(true);
+        }
+    }
+    true
+}
+
 fn run_guard() {
     let socket_path = match get_hyprland_socket2_path() {
         Some(p) => p,
@@ -599,7 +642,25 @@ fn run_guard() {
         }
     };
 
-    println!("Iniciando guardián de wallpaper en Rust...");
+    println!("Iniciando guardián de wallpaper y energía en Rust...");
+
+    // Monitoreo térmico y transición de perfil de energía AC / Batería
+    std::thread::spawn(|| {
+        let mut last_ac = is_ac_online();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let current_ac = is_ac_online();
+            if current_ac != last_ac {
+                last_ac = current_ac;
+                if is_auto_power_profile_enabled() {
+                    let target_profile = if current_ac { "balanced" } else { "power-saver" };
+                    let _ = std::process::Command::new("powerprofilesctl")
+                        .args(["set", target_profile])
+                        .status();
+                }
+            }
+        }
+    });
     use std::io::{BufRead, BufReader};
     use std::os::unix::net::UnixStream;
 
