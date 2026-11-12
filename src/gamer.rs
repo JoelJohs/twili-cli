@@ -8,6 +8,8 @@ pub struct GamerState {
     pub active: bool,
     pub previous_profile: String,
     pub previous_liquid: bool,
+    #[serde(default)]
+    pub paused_wallpaper_pid: Option<i32>,
 }
 
 impl Default for GamerState {
@@ -16,11 +18,17 @@ impl Default for GamerState {
             active: false,
             previous_profile: "balanced".to_string(),
             previous_liquid: true,
+            paused_wallpaper_pid: None,
         }
     }
 }
 
 pub fn gamer_state_path() -> PathBuf {
+    if let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR") {
+        if !runtime.trim().is_empty() {
+            return PathBuf::from(runtime).join("twili-gamer.state");
+        }
+    }
     if let Ok(state_home) = std::env::var("XDG_STATE_HOME") {
         if !state_home.trim().is_empty() {
             return PathBuf::from(state_home).join("twili").join("gamer_mode.json");
@@ -97,8 +105,22 @@ pub fn get_current_power_profile() -> String {
 
 fn apply_hyprland_gamer_mode(active: bool) {
     if active {
-        let lua = "hl.config({ animations = { enabled = false }, decoration = { blur = { enabled = false }, shadow = { enabled = false }, active_opacity = 1.0, inactive_opacity = 1.0 } })";
-        let _ = Command::new("hyprctl").args(["repl", lua]).status();
+        // Ejecución atómica por socket: Modo Lua nativo (Hyprland 0.57+)
+        let lua = "hl.config({ animations = { enabled = false }, decoration = { blur = { enabled = false }, shadow = { enabled = false }, active_opacity = 1.0, inactive_opacity = 1.0 }, general = { gaps_in = 0, gaps_out = 0 } })";
+        let out = Command::new("hyprctl").args(["eval", lua]).output();
+        let lua_ok = out
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains("ok"))
+            .unwrap_or(false);
+
+        if !lua_ok {
+            // Fallback atómico en batch para Hyprland clásico (hyprlang)
+            let _ = Command::new("hyprctl")
+                .args([
+                    "--batch",
+                    "keyword animations:enabled 0 ; keyword decoration:blur:enabled false ; keyword decoration:shadow:enabled false ; keyword general:gaps_in 0 ; keyword general:gaps_out 0 ; keyword decoration:active_opacity 1.0 ; keyword decoration:inactive_opacity 1.0",
+                ])
+                .status();
+        }
     } else {
         let _ = Command::new("hyprctl").arg("reload").status();
     }
@@ -123,20 +145,16 @@ pub fn gamer_on() -> Result<GamerState, String> {
     }
 
     let prev_profile = get_current_power_profile();
-    let new_state = GamerState {
-        active: true,
-        previous_profile: prev_profile,
-        previous_liquid: current_state.previous_liquid,
-    };
+    let wallpaper_pid = find_skwd_paper_pid();
 
-    // 1. Congelar wallpaper animado inmediatamente (SIGSTOP)
-    if let Some(pid) = find_skwd_paper_pid() {
+    // 1. Congelar wallpaper animado inmediatamente (SIGSTOP) para liberar GPU
+    if let Some(pid) = wallpaper_pid {
         unsafe {
             libc::kill(pid, libc::SIGSTOP);
         }
     }
 
-    // 2. Apagar efectos pesados del compositor
+    // 2. Apagar efectos pesados del compositor atómicamente por socket IPC
     apply_hyprland_gamer_mode(true);
 
     // 3. Forzar perfil de máximo rendimiento en APU (performance o fallback a balanced)
@@ -156,7 +174,14 @@ pub fn gamer_on() -> Result<GamerState, String> {
         .args(["set", target_profile])
         .status();
 
-    // 4. Guardar estado atómicamente
+    let new_state = GamerState {
+        active: true,
+        previous_profile: prev_profile,
+        previous_liquid: current_state.previous_liquid,
+        paused_wallpaper_pid: wallpaper_pid,
+    };
+
+    // 4. Guardar snapshot del estado atómicamente en $XDG_RUNTIME_DIR/twili-gamer.state
     save_gamer_state(&new_state)?;
 
     // 5. Notificación
@@ -177,12 +202,6 @@ pub fn gamer_off() -> Result<GamerState, String> {
         current_state.previous_profile.clone()
     };
 
-    let new_state = GamerState {
-        active: false,
-        previous_profile: restore_profile.clone(),
-        previous_liquid: current_state.previous_liquid,
-    };
-
     // 1. Restaurar compositor y overrides
     apply_hyprland_gamer_mode(false);
 
@@ -191,14 +210,22 @@ pub fn gamer_off() -> Result<GamerState, String> {
         .args(["set", &restore_profile])
         .status();
 
-    // 3. Reanudar wallpaper si no hay ventanas cubriéndolo
-    if let Some(pid) = find_skwd_paper_pid() {
+    // 3. Reanudar wallpaper pausado (SIGCONT)
+    let pid_to_resume = current_state.paused_wallpaper_pid.or_else(find_skwd_paper_pid);
+    if let Some(pid) = pid_to_resume {
         unsafe {
             libc::kill(pid, libc::SIGCONT);
         }
     }
 
-    // 4. Guardar estado atómicamente
+    let new_state = GamerState {
+        active: false,
+        previous_profile: restore_profile,
+        previous_liquid: current_state.previous_liquid,
+        paused_wallpaper_pid: None,
+    };
+
+    // 4. Guardar estado restaurado atómicamente
     save_gamer_state(&new_state)?;
 
     // 5. Notificación
@@ -238,10 +265,20 @@ mod tests {
             active: true,
             previous_profile: "power-saver".to_string(),
             previous_liquid: false,
+            paused_wallpaper_pid: Some(12345),
         };
         let json = serde_json::to_string(&state).expect("serialize");
         let parsed: GamerState = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(state, parsed);
+    }
+
+    #[test]
+    fn test_gamer_state_deserializes_without_pid() {
+        let legacy_json = r#"{"active":true,"previous_profile":"performance","previous_liquid":true}"#;
+        let parsed: GamerState = serde_json::from_str(legacy_json).expect("legacy deserialize");
+        assert!(parsed.active);
+        assert_eq!(parsed.previous_profile, "performance");
+        assert_eq!(parsed.paused_wallpaper_pid, None);
     }
 
     #[test]
@@ -252,11 +289,20 @@ mod tests {
         // Simulate toggle on
         state.previous_profile = "balanced".to_string();
         state.active = true;
+        state.paused_wallpaper_pid = Some(999);
         assert!(state.active);
 
         // Simulate toggle off
         state.active = false;
+        state.paused_wallpaper_pid = None;
         assert!(!state.active);
         assert_eq!(state.previous_profile, "balanced");
+    }
+
+    #[test]
+    fn test_gamer_state_path_respects_runtime_dir() {
+        std::env::set_var("XDG_RUNTIME_DIR", "/tmp/fake_run_user");
+        let p = gamer_state_path();
+        assert_eq!(p, PathBuf::from("/tmp/fake_run_user/twili-gamer.state"));
     }
 }
