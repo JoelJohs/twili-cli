@@ -59,7 +59,10 @@ enum Commands {
         dry_run: bool,
     },
     /// Collect instant hardware telemetry in JSON format
-    Stats,
+    Stats {
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1223,9 +1226,9 @@ fn main() {
         },
         Commands::Delta => run_delta(lang),
         Commands::Install { dry_run } | Commands::Update { dry_run } => run_install(dry_run, lang),
-        Commands::Stats => {
+        Commands::Stats { json: _ } => {
             let hw = stats::collect_stats();
-            println!("{}", serde_json::to_string_pretty(&hw).unwrap());
+            println!("{}", serde_json::to_string(&hw).unwrap());
         }
         Commands::Theme { action } => match action {
             ThemeCommands::Mode { mode } => match theme::set_theme_mode(&mode) {

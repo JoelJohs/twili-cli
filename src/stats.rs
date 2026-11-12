@@ -24,6 +24,8 @@ pub struct HardwareStats {
     pub freq: String,
     pub mem_total: u64,
     pub mem_avail: u64,
+    pub mem_used: u64,
+    pub mem_pct: u32,
     pub rx: u64,
     pub tx: u64,
     pub iface: String,
@@ -31,37 +33,47 @@ pub struct HardwareStats {
     pub disks: Vec<DiskStats>,
 }
 
-fn read_proc_stat() -> (u64, u64) {
-    if let Ok(content) = fs::read_to_string("/proc/stat") {
-        if let Some(line) = content.lines().next() {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 8 {
-                let user: u64 = parts[1].parse().unwrap_or(0);
-                let nice: u64 = parts[2].parse().unwrap_or(0);
-                let system: u64 = parts[3].parse().unwrap_or(0);
-                let idle: u64 = parts[4].parse().unwrap_or(0);
-                let iowait: u64 = parts[5].parse().unwrap_or(0);
-                let irq: u64 = parts[6].parse().unwrap_or(0);
-                let softirq: u64 = parts[7].parse().unwrap_or(0);
-                let steal: u64 = parts.get(8).and_then(|v| v.parse().ok()).unwrap_or(0);
+pub fn parse_proc_stat(content: &str) -> (u64, u64) {
+    if let Some(line) = content.lines().next() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() >= 8 {
+            let user: u64 = parts[1].parse().unwrap_or(0);
+            let nice: u64 = parts[2].parse().unwrap_or(0);
+            let system: u64 = parts[3].parse().unwrap_or(0);
+            let idle: u64 = parts[4].parse().unwrap_or(0);
+            let iowait: u64 = parts[5].parse().unwrap_or(0);
+            let irq: u64 = parts[6].parse().unwrap_or(0);
+            let softirq: u64 = parts[7].parse().unwrap_or(0);
+            let steal: u64 = parts.get(8).and_then(|v| v.parse().ok()).unwrap_or(0);
 
-                let total = user + nice + system + idle + iowait + irq + softirq + steal;
-                let idle_all = idle + iowait;
-                return (total, idle_all);
-            }
+            let total = user + nice + system + idle + iowait + irq + softirq + steal;
+            let idle_all = idle + iowait;
+            return (total, idle_all);
         }
     }
     (0, 0)
 }
 
+fn read_proc_stat() -> (u64, u64) {
+    if let Ok(content) = fs::read_to_string("/proc/stat") {
+        return parse_proc_stat(&content);
+    }
+    (0, 0)
+}
+
+pub fn parse_temp(content: &str) -> u32 {
+    if let Ok(mut t) = content.trim().parse::<u32>() {
+        if t > 200 {
+            t /= 1000;
+        }
+        return t;
+    }
+    0
+}
+
 fn read_temp(path: &str) -> u32 {
     if let Ok(s) = fs::read_to_string(path) {
-        if let Ok(mut t) = s.trim().parse::<u32>() {
-            if t > 200 {
-                t /= 1000;
-            }
-            return t;
-        }
+        return parse_temp(&s);
     }
     0
 }
@@ -83,42 +95,81 @@ fn find_hwmon_temp(name_hint: &str) -> u32 {
     0
 }
 
-fn find_fan_rpm() -> u32 {
+fn find_fans() -> (u32, u32) {
+    let mut fan1 = 0;
+    let mut fan2 = 0;
     if let Ok(entries) = fs::read_dir("/sys/class/hwmon") {
         for entry in entries.flatten() {
-            let fan_file = entry.path().join("fan1_input");
-            if let Ok(s) = fs::read_to_string(fan_file) {
-                if let Ok(rpm) = s.trim().parse::<u32>() {
-                    if rpm > 0 {
-                        return rpm;
-                    }
+            let path = entry.path();
+            if fan1 == 0 {
+                if let Ok(s) = fs::read_to_string(path.join("fan1_input")) {
+                    fan1 = s.trim().parse::<u32>().unwrap_or(0);
+                }
+            }
+            if fan2 == 0 {
+                if let Ok(s) = fs::read_to_string(path.join("fan2_input")) {
+                    fan2 = s.trim().parse::<u32>().unwrap_or(0);
+                }
+            }
+            if fan1 > 0 && fan2 > 0 {
+                break;
+            }
+        }
+    }
+    (fan1, fan2)
+}
+
+pub fn parse_dpm_sclk(content: &str) -> Option<u32> {
+    for line in content.lines() {
+        if line.contains('*') {
+            let trimmed = line.trim();
+            if let Some(mhz_part) = trimmed.split_whitespace().find(|p| p.to_lowercase().ends_with("mhz")) {
+                let num_str = mhz_part.trim_end_matches(|c: char| !c.is_ascii_digit());
+                if let Ok(num) = num_str.parse::<u32>() {
+                    return Some(num);
                 }
             }
         }
     }
-    0
+    None
 }
 
 fn read_igpu_stats() -> (u32, String) {
     let mut pct = 0;
     let mut freq_mhz = 0;
 
-    if let Ok(s) = fs::read_to_string("/sys/class/drm/card1/device/gpu_busy_percent") {
-        pct = s.trim().parse::<u32>().unwrap_or(0);
-    }
+    let card_candidates = ["card1", "card0"];
+    for card in &card_candidates {
+        let dev_dir = format!("/sys/class/drm/{}/device", card);
+        let busy_path = format!("{}/gpu_busy_percent", dev_dir);
+        if let Ok(s) = fs::read_to_string(&busy_path) {
+            pct = s.trim().parse::<u32>().unwrap_or(0);
 
-    if let Ok(entries) = fs::read_dir("/sys/class/drm/card1/device/hwmon") {
-        for entry in entries.flatten() {
-            let freq_path = entry.path().join("freq1_input");
-            if let Ok(s) = fs::read_to_string(freq_path) {
-                if let Ok(mut raw) = s.trim().parse::<u32>() {
-                    if raw > 1_000_000 {
-                        raw /= 1_000_000;
-                    }
-                    freq_mhz = raw;
-                    break;
+            let sclk_path = format!("{}/pp_dpm_sclk", dev_dir);
+            if let Ok(sclk_content) = fs::read_to_string(&sclk_path) {
+                if let Some(mhz) = parse_dpm_sclk(&sclk_content) {
+                    freq_mhz = mhz;
                 }
             }
+
+            if freq_mhz == 0 {
+                let hwmon_dir = format!("{}/hwmon", dev_dir);
+                if let Ok(entries) = fs::read_dir(&hwmon_dir) {
+                    for entry in entries.flatten() {
+                        let freq_path = entry.path().join("freq1_input");
+                        if let Ok(s) = fs::read_to_string(freq_path) {
+                            if let Ok(mut raw) = s.trim().parse::<u32>() {
+                                if raw > 1_000_000 {
+                                    raw /= 1_000_000;
+                                }
+                                freq_mhz = raw;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            break;
         }
     }
 
@@ -126,6 +177,11 @@ fn read_igpu_stats() -> (u32, String) {
 }
 
 fn read_cpu_freq() -> String {
+    if let Ok(s) = fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq") {
+        if let Ok(khz) = s.trim().parse::<f64>() {
+            return format!("{:.2} GHz", khz / 1_000_000.0);
+        }
+    }
     if let Ok(content) = fs::read_to_string("/proc/cpuinfo") {
         let mut sum = 0.0;
         let mut count = 0;
@@ -146,34 +202,50 @@ fn read_cpu_freq() -> String {
     "0 GHz".into()
 }
 
-fn read_mem_info() -> (u64, u64) {
-    let mut total = 0;
-    let mut avail = 0;
+pub fn parse_mem_info(content: &str) -> (u64, u64, u64, u32) {
+    let mut total: u64 = 0;
+    let mut avail: u64 = 0;
+    for line in content.lines() {
+        if line.starts_with("MemTotal:") {
+            total = line.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+        } else if line.starts_with("MemAvailable:") {
+            avail = line.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+        }
+    }
+    let used = total.saturating_sub(avail);
+    let pct = if total > 0 {
+        ((used as f64 / total as f64) * 100.0).round() as u32
+    } else {
+        0
+    };
+    (total, avail, used, pct)
+}
+
+fn read_mem_info() -> (u64, u64, u64, u32) {
     if let Ok(content) = fs::read_to_string("/proc/meminfo") {
-        for line in content.lines() {
-            if line.starts_with("MemTotal:") {
-                total = line.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
-            } else if line.starts_with("MemAvailable:") {
-                avail = line.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+        return parse_mem_info(&content);
+    }
+    (0, 0, 0, 0)
+}
+
+pub fn parse_network(content: &str) -> (u64, u64, String) {
+    for line in content.lines().skip(2) {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if !parts.is_empty() {
+            let iface = parts[0].trim_end_matches(':');
+            if iface != "lo" && parts.len() >= 10 {
+                let rx: u64 = parts[1].parse().unwrap_or(0);
+                let tx: u64 = parts[9].parse().unwrap_or(0);
+                return (rx, tx, iface.to_string());
             }
         }
     }
-    (total, avail)
+    (0, 0, "wlan0".into())
 }
 
 fn read_network() -> (u64, u64, String) {
     if let Ok(content) = fs::read_to_string("/proc/net/dev") {
-        for line in content.lines().skip(2) {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if !parts.is_empty() {
-                let iface = parts[0].trim_end_matches(':');
-                if iface != "lo" && parts.len() >= 10 {
-                    let rx: u64 = parts[1].parse().unwrap_or(0);
-                    let tx: u64 = parts[9].parse().unwrap_or(0);
-                    return (rx, tx, iface.to_string());
-                }
-            }
-        }
+        return parse_network(&content);
     }
     (0, 0, "wlan0".into())
 }
@@ -233,10 +305,10 @@ pub fn collect_stats() -> HardwareStats {
     let cpu_temp = find_hwmon_temp("k10temp").max(read_temp("/sys/class/hwmon/hwmon5/temp1_input"));
     let igpu_temp = find_hwmon_temp("amdgpu").max(read_temp("/sys/class/hwmon/hwmon4/temp1_input"));
     let nvme_temp = find_hwmon_temp("nvme").max(read_temp("/sys/class/hwmon/hwmon3/temp1_input"));
-    let fan1 = find_fan_rpm();
+    let (fan1, fan2) = find_fans();
     let (igpu_pct, igpu_freq) = read_igpu_stats();
     let freq = read_cpu_freq();
-    let (mem_total, mem_avail) = read_mem_info();
+    let (mem_total, mem_avail, mem_used, mem_pct) = read_mem_info();
     let (rx, tx, iface) = read_network();
     let profile = read_power_profile();
     let disks = read_disks();
@@ -249,16 +321,79 @@ pub fn collect_stats() -> HardwareStats {
         igpu_temp,
         nvme_temp,
         fan1,
-        fan2: 0,
+        fan2,
         igpu_pct,
         igpu_freq,
         freq,
         mem_total,
         mem_avail,
+        mem_used,
+        mem_pct,
         rx,
         tx,
         iface,
         profile,
         disks,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_proc_stat() {
+        let sample = "cpu  12345 678 9101 23456 789 12 34 56 0 0\ncpu0 100 200 300 400 500 0 0 0\n";
+        let (total, idle) = parse_proc_stat(sample);
+        // user=12345, nice=678, system=9101, idle=23456, iowait=789, irq=12, softirq=34, steal=56
+        assert_eq!(idle, 23456 + 789);
+        assert_eq!(total, 12345 + 678 + 9101 + 23456 + 789 + 12 + 34 + 56);
+    }
+
+    #[test]
+    fn test_parse_mem_info_simulated() {
+        let sample = "\
+MemTotal:       16384000 kB
+MemFree:         4096000 kB
+MemAvailable:    8192000 kB
+Buffers:          500000 kB
+Cached:          3000000 kB
+";
+        let (total, avail, used, pct) = parse_mem_info(sample);
+        assert_eq!(total, 16384000);
+        assert_eq!(avail, 8192000);
+        assert_eq!(used, 16384000 - 8192000);
+        assert_eq!(pct, 50);
+    }
+
+    #[test]
+    fn test_parse_network_simulated() {
+        let sample = "\
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 123456       10    0    0    0     0          0         0   123456       10    0    0    0     0       0          0
+wlp1s0: 987654321   1000    0    0    0     0          0         0 123456789    500    0    0    0     0       0          0
+";
+        let (rx, tx, iface) = parse_network(sample);
+        assert_eq!(iface, "wlp1s0");
+        assert_eq!(rx, 987654321);
+        assert_eq!(tx, 123456789);
+    }
+
+    #[test]
+    fn test_parse_temp_hwmon() {
+        assert_eq!(parse_temp("48000\n"), 48);
+        assert_eq!(parse_temp("55\n"), 55);
+        assert_eq!(parse_temp("invalid"), 0);
+    }
+
+    #[test]
+    fn test_parse_dpm_sclk() {
+        let sample = "\
+0: 200Mhz 
+1: 400Mhz *
+2: 1200Mhz 
+";
+        assert_eq!(parse_dpm_sclk(sample), Some(400));
     }
 }
