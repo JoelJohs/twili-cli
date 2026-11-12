@@ -63,6 +63,9 @@ enum Commands {
     Stats {
         #[arg(long)]
         json: bool,
+        /// Continuously stream JSON telemetry updates at specified interval in seconds (default: 2)
+        #[arg(short, long, num_args = 0..=1, default_missing_value = "2.0")]
+        watch: Option<f64>,
     },
     /// 1-Click Low-Latency Gamer Mode (disables compositor effects, freezes wallpaper, locks APU to performance)
     Gamer {
@@ -1325,9 +1328,22 @@ fn main() {
         },
         Commands::Delta => run_delta(lang),
         Commands::Install { dry_run } | Commands::Update { dry_run } => run_install(dry_run, lang),
-        Commands::Stats { json: _ } => {
-            let hw = stats::collect_stats();
-            println!("{}", serde_json::to_string(&hw).unwrap());
+        Commands::Stats { json: _, watch } => {
+            use std::io::Write;
+            if let Some(sec) = watch {
+                let duration = std::time::Duration::from_secs_f64(sec.max(0.1));
+                loop {
+                    let hw = stats::collect_stats();
+                    let serialized = serde_json::to_string(&hw).unwrap();
+                    if writeln!(std::io::stdout(), "{}", serialized).is_err() || std::io::stdout().flush().is_err() {
+                        break;
+                    }
+                    std::thread::sleep(duration);
+                }
+            } else {
+                let hw = stats::collect_stats();
+                println!("{}", serde_json::to_string(&hw).unwrap());
+            }
         }
         Commands::Theme { action } => match action {
             ThemeCommands::Mode { mode } => match theme::set_theme_mode(&mode) {
