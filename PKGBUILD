@@ -16,6 +16,7 @@ depends=(
     'hyprlock'
     'brightnessctl'
     'wireplumber'
+    'power-profiles-daemon'
 )
 optdepends=(
     'kitty: Default GPU-accelerated terminal emulator'

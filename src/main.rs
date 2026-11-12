@@ -8,6 +8,7 @@ use std::process::Command;
 mod theme;
 mod stats;
 mod wallpaper;
+mod gamer;
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -60,6 +61,26 @@ enum Commands {
     },
     /// Collect instant hardware telemetry in JSON format
     Stats {
+        #[arg(long)]
+        json: bool,
+    },
+    /// 1-Click Low-Latency Gamer Mode (disables compositor effects, freezes wallpaper, locks APU to performance)
+    Gamer {
+        #[command(subcommand)]
+        action: GamerCommands,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GamerCommands {
+    /// Toggle gamer mode
+    Toggle,
+    /// Activate gamer mode
+    On,
+    /// Deactivate gamer mode
+    Off,
+    /// Get gamer mode status in JSON format
+    Status {
         #[arg(long)]
         json: bool,
     },
@@ -652,12 +673,28 @@ fn run_guard() {
             let current_ac = is_ac_online();
             if current_ac != last_ac {
                 last_ac = current_ac;
-                if is_auto_power_profile_enabled() {
+                if is_auto_power_profile_enabled() && !gamer::is_gamer_mode_active() {
                     let target_profile = if current_ac { "balanced" } else { "power-saver" };
                     let _ = std::process::Command::new("powerprofilesctl")
                         .args(["set", target_profile])
                         .status();
                 }
+
+                // Ajustar brillo automáticamente en silencio (sin abrir el OSD lateral)
+                let target_brightness = if current_ac { "100%" } else { "50%" };
+                let _ = std::process::Command::new("brightnessctl")
+                    .args(["-q", "set", target_brightness])
+                    .status();
+
+                let (title, icon) = if current_ac {
+                    ("Cargador conectado", "battery-full-charging")
+                } else {
+                    ("Modo batería", "battery-good")
+                };
+
+                let _ = std::process::Command::new("notify-send")
+                    .args(["-a", "Twili", "-i", icon, "-t", "2000", "-r", "9999", title])
+                    .status();
             }
         }
     });
@@ -676,17 +713,18 @@ fn run_guard() {
     let mut last_paused_pid: Option<i32> = None;
 
     let set_state = |paused: bool, is_p: &mut bool, last_pid: &mut Option<i32>| {
+        let gamer_active = gamer::is_gamer_mode_active();
         if let Some(pid) = find_animated_wallpaper_pid() {
             if Some(pid) != *last_pid {
                 *is_p = false;
             }
-            if paused && !*is_p {
+            if (paused || gamer_active) && !*is_p {
                 unsafe {
                     libc::kill(pid, libc::SIGSTOP);
                 }
                 *is_p = true;
                 *last_pid = Some(pid);
-            } else if !paused && *is_p {
+            } else if !paused && !gamer_active && *is_p {
                 unsafe {
                     libc::kill(pid, libc::SIGCONT);
                 }
@@ -717,7 +755,7 @@ fn run_guard() {
         }
     }
 
-    if is_paused {
+    if is_paused && !gamer::is_gamer_mode_active() {
         if let Some(pid) = last_paused_pid {
             unsafe {
                 libc::kill(pid, libc::SIGCONT);
@@ -1212,7 +1250,7 @@ fn run_install(dry_run: bool, lang: Lang) {
                 let _ = Command::new("systemctl").args(["--user", "enable", svc]).status();
             }
             if state.active.unwrap_or(false) {
-                let _ = Command::new("systemctl").args(["--user", "start", svc]).status();
+                let _ = Command::new("systemctl").args(["--user", "restart", svc]).status();
             }
             println!("  \x1b[32m✔\x1b[0m Servicio {}", svc);
         }
@@ -1323,6 +1361,32 @@ fn main() {
                         std::process::exit(1);
                     }
                 }
+            }
+        },
+        Commands::Gamer { action } => match action {
+            GamerCommands::Toggle => match gamer::gamer_toggle() {
+                Ok(state) => println!("{}", if state.active { "\x1b[32m✔\x1b[0m Modo Gamer ACTIVADO" } else { "\x1b[32m✔\x1b[0m Modo Gamer DESACTIVADO" }),
+                Err(e) => {
+                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                    std::process::exit(1);
+                }
+            },
+            GamerCommands::On => match gamer::gamer_on() {
+                Ok(_) => println!("\x1b[32m✔\x1b[0m Modo Gamer ACTIVADO"),
+                Err(e) => {
+                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                    std::process::exit(1);
+                }
+            },
+            GamerCommands::Off => match gamer::gamer_off() {
+                Ok(_) => println!("\x1b[32m✔\x1b[0m Modo Gamer DESACTIVADO"),
+                Err(e) => {
+                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                    std::process::exit(1);
+                }
+            },
+            GamerCommands::Status { json: _ } => {
+                println!("{}", gamer::gamer_status_json());
             }
         },
     }
