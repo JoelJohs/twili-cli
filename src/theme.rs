@@ -124,6 +124,34 @@ pub fn contrast_ratio(hex1: &str, hex2: &str) -> f64 {
     (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
 }
 
+pub fn ensure_wcag_contrast(fg_hex: &str, bg_hex: &str, min_contrast: f64, _is_dark: bool) -> String {
+    if contrast_ratio(fg_hex, bg_hex) >= min_contrast {
+        return fg_hex.to_string();
+    }
+    let (r, g, b) = hex_to_rgb(fg_hex);
+    let (h, s, mut l) = rgb_to_hsl(r, g, b);
+    let mut current_hex = fg_hex.to_string();
+
+    let bg_lum = relative_luminance(bg_hex);
+    let lighten = bg_lum < 0.5;
+
+    if lighten {
+        while l < 0.98 && contrast_ratio(&current_hex, bg_hex) < min_contrast {
+            l += 0.02;
+            let (nr, ng, nb) = hsl_to_rgb(h, s, l);
+            current_hex = rgb_to_hex(nr, ng, nb);
+        }
+    } else {
+        while l > 0.05 && contrast_ratio(&current_hex, bg_hex) < min_contrast {
+            l -= 0.02;
+            let (nr, ng, nb) = hsl_to_rgb(h, s, l);
+            current_hex = rgb_to_hex(nr, ng, nb);
+        }
+    }
+
+    current_hex
+}
+
 fn shortest_angle_dist(a: f64, b: f64) -> f64 {
     (b - a + 180.0) % 360.0 - 180.0
 }
@@ -312,13 +340,43 @@ pub(crate) fn parse_matugen_palette(json_data: &serde_json::Value, req_mode: &st
     let mut colors = HashMap::new();
     colors.insert("primary".into(), get_color("primary", "#c8a8e0"));
     colors.insert("on_primary".into(), get_color("on_primary", if is_dark { "#3b255a" } else { "#1a1520" }));
+    colors.insert("primary_container".into(), get_color("primary_container", if is_dark { "#4f378b" } else { "#eaddff" }));
+    colors.insert("on_primary_container".into(), get_color("on_primary_container", if is_dark { "#eaddff" } else { "#21005d" }));
     colors.insert("inverse_primary".into(), get_color("inverse_primary", "#9a7ab5"));
     colors.insert("secondary".into(), get_color("secondary", "#d4b0e8"));
+    colors.insert("on_secondary".into(), get_color("on_secondary", if is_dark { "#381e72" } else { "#ffffff" }));
+    colors.insert("secondary_container".into(), get_color("secondary_container", if is_dark { "#4a4458" } else { "#e8def8" }));
+    colors.insert("on_secondary_container".into(), get_color("on_secondary_container", if is_dark { "#e8def8" } else { "#1d192b" }));
+    colors.insert("tertiary".into(), get_color("tertiary", if is_dark { "#efb8c8" } else { "#7d5260" }));
+    colors.insert("on_tertiary".into(), get_color("on_tertiary", if is_dark { "#492532" } else { "#ffffff" }));
+    colors.insert("tertiary_container".into(), get_color("tertiary_container", if is_dark { "#633b48" } else { "#ffd8e4" }));
+    colors.insert("on_tertiary_container".into(), get_color("on_tertiary_container", if is_dark { "#ffd8e4" } else { "#31111d" }));
+
+    // HCT Surface Elevation Hierarchy
+    // Level 0: Base / Perimeter
     colors.insert("surface".into(), get_color("surface", if is_dark { "#151218" } else { "#faf1f9" }));
+    colors.insert("surface_dim".into(), get_color("surface_dim", if is_dark { "#151218" } else { "#ded8e1" }));
+    colors.insert("surface_bright".into(), get_color("surface_bright", if is_dark { "#3b383e" } else { "#faf1f9" }));
+    colors.insert("surface_container_lowest".into(), get_color("surface_container_lowest", if is_dark { "#0f0d13" } else { "#ffffff" }));
+    // Level 1: Low / Medium containers (Dashboard, WallpaperDrawer, Bento)
+    colors.insert("surface_container_low".into(), get_color("surface_container_low", if is_dark { "#1d1a20" } else { "#f7f2fa" }));
     colors.insert("surface_container".into(), get_color("surface_container", if is_dark { "#211e24" } else { "#f3ebf2" }));
+    // Level 2: High / Highest containers (Cards, TaskCard, Pills)
     colors.insert("surface_container_high".into(), get_color("surface_container_high", if is_dark { "#2c292f" } else { "#ede3ec" }));
-    colors.insert("on_surface".into(), get_color("on_surface", if is_dark { "#e7e0e8" } else { "#1d1b1e" }));
-    colors.insert("on_surface_variant".into(), get_color("on_surface_variant", if is_dark { "#ccc4cf" } else { "#4b454d" }));
+    colors.insert("surface_container_highest".into(), get_color("surface_container_highest", if is_dark { "#36333a" } else { "#e6dde5" }));
+    colors.insert("surface_variant".into(), get_color("surface_variant", if is_dark { "#49454f" } else { "#e7e0ec" }));
+
+    // Raw text & icon tokens from matugen
+    let raw_on_surface = get_color("on_surface", if is_dark { "#e7e0e8" } else { "#1d1b1e" });
+    let raw_on_surface_variant = get_color("on_surface_variant", if is_dark { "#ccc4cf" } else { "#4b454d" });
+
+    // Validate and enforce WCAG AA (>= 4.5:1) against Level 2 card containers
+    let card_bg = colors.get("surface_container_highest").cloned().unwrap_or_else(|| colors["surface_container"].clone());
+    let on_surface = ensure_wcag_contrast(&raw_on_surface, &card_bg, 4.5, is_dark);
+    let on_surface_variant = ensure_wcag_contrast(&raw_on_surface_variant, &card_bg, 4.5, is_dark);
+
+    colors.insert("on_surface".into(), on_surface);
+    colors.insert("on_surface_variant".into(), on_surface_variant);
     colors.insert("background".into(), get_color("background", if is_dark { "#151218" } else { "#fff7fd" }));
     colors.insert("outline".into(), get_color("outline", if is_dark { "#958e99" } else { "#7c757e" }));
     colors.insert("outline_variant".into(), get_color("outline_variant", if is_dark { "#4a454e" } else { "#cdc4ce" }));
@@ -779,4 +837,80 @@ pub fn set_theme_mode(mode: &str) -> Result<ThemeState, String> {
     }
 
     Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ensure_wcag_contrast_dark_mode() {
+        let bg = "#211e24";
+        let low_contrast_fg = "#4a454e";
+        let adjusted = ensure_wcag_contrast(low_contrast_fg, bg, 4.5, true);
+        let ratio = contrast_ratio(&adjusted, bg);
+        assert!(
+            ratio >= 4.5,
+            "Adjusted contrast in dark mode must be >= 4.5:1, got {}",
+            ratio
+        );
+    }
+
+    #[test]
+    fn test_ensure_wcag_contrast_light_mode() {
+        let bg = "#f3ebf2";
+        let low_contrast_fg = "#b0a8b4";
+        let adjusted = ensure_wcag_contrast(low_contrast_fg, bg, 4.5, false);
+        let ratio = contrast_ratio(&adjusted, bg);
+        assert!(
+            ratio >= 4.5,
+            "Adjusted contrast in light mode must be >= 4.5:1, got {}",
+            ratio
+        );
+    }
+
+    #[test]
+    fn test_ensure_wcag_contrast_preserves_compliant() {
+        let bg = "#151218";
+        let compliant_fg = "#f0dfd6";
+        let result = ensure_wcag_contrast(compliant_fg, bg, 4.5, true);
+        assert_eq!(result, compliant_fg);
+    }
+
+    #[test]
+    fn test_parse_matugen_palette_surface_hierarchy() {
+        let mock_json = serde_json::json!({
+            "colors": {
+                "surface": { "color": "#151218" },
+                "surface_container_low": { "color": "#1d1a20" },
+                "surface_container": { "color": "#211e24" },
+                "surface_container_high": { "color": "#2c292f" },
+                "surface_container_highest": { "color": "#36333a" },
+                "on_surface": { "color": "#e7e0e8" },
+                "on_surface_variant": { "color": "#ccc4cf" },
+                "primary": { "color": "#c8a8e0" },
+                "outline": { "color": "#958e99" },
+                "outline_variant": { "color": "#4a454e" }
+            }
+        });
+
+        let (mode, colors) = parse_matugen_palette(&mock_json, "dark");
+        assert_eq!(mode, "dark");
+        assert_eq!(colors.get("surface").unwrap(), "#151218");
+        assert_eq!(colors.get("surface_container_low").unwrap(), "#1d1a20");
+        assert_eq!(colors.get("surface_container").unwrap(), "#211e24");
+        assert_eq!(colors.get("surface_container_high").unwrap(), "#2c292f");
+        assert_eq!(colors.get("surface_container_highest").unwrap(), "#36333a");
+
+        let cr_on_surface = contrast_ratio(
+            colors.get("on_surface").unwrap(),
+            colors.get("surface_container_highest").unwrap()
+        );
+        let cr_on_surface_var = contrast_ratio(
+            colors.get("on_surface_variant").unwrap(),
+            colors.get("surface_container_highest").unwrap()
+        );
+        assert!(cr_on_surface >= 4.5, "on_surface contrast {} < 4.5", cr_on_surface);
+        assert!(cr_on_surface_var >= 4.5, "on_surface_variant contrast {} < 4.5", cr_on_surface_var);
+    }
 }
