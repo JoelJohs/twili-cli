@@ -152,6 +152,65 @@ pub fn ensure_wcag_contrast(fg_hex: &str, bg_hex: &str, min_contrast: f64, _is_d
     current_hex
 }
 
+pub fn refine_accent_color(hex: &str, is_dark: bool) -> String {
+    let (r, g, b) = hex_to_rgb(hex);
+    let (h, mut s, mut l) = rgb_to_hsl(r, g, b);
+
+    if is_dark {
+        // En fondos oscuros, evitar acentos lavados/grises (s < 0.32) o estridentes (s > 0.72)
+        let clamped_s = s.clamp(0.32, 0.72);
+        // Tono óptimo para legibilidad y WCAG AA en modo oscuro: L entre 0.72 y 0.84
+        let clamped_l = l.clamp(0.72, 0.84);
+        if (clamped_s - s).abs() < 1e-4 && (clamped_l - l).abs() < 1e-4 {
+            return hex.to_string();
+        }
+        s = clamped_s;
+        l = clamped_l;
+    } else {
+        // En fondos claros, acentos con saturación y luminosidad controlada
+        let clamped_s = s.clamp(0.40, 0.80);
+        let clamped_l = l.clamp(0.32, 0.46);
+        if (clamped_s - s).abs() < 1e-4 && (clamped_l - l).abs() < 1e-4 {
+            return hex.to_string();
+        }
+        s = clamped_s;
+        l = clamped_l;
+    }
+
+    let (nr, ng, nb) = hsl_to_rgb(h, s, l);
+    rgb_to_hex(nr, ng, nb)
+}
+
+pub fn refine_surface_color(hex: &str, is_dark: bool, target_min_l: f64, target_max_l: f64) -> String {
+    let (r, g, b) = hex_to_rgb(hex);
+    let (h, mut s, mut l) = rgb_to_hsl(r, g, b);
+
+    if is_dark {
+        // En modo oscuro, limitar la saturación del fondo para evitar niebla o tinte sucio
+        let clamped_s = s.min(0.18);
+        let clamped_l = l.clamp(target_min_l, target_max_l);
+        if (clamped_s - s).abs() < 1e-4 && (clamped_l - l).abs() < 1e-4 {
+            return hex.to_string();
+        }
+        s = clamped_s;
+        l = clamped_l;
+    } else {
+        // En modo claro, mantener fondos limpios con saturación controlada
+        let clamped_s = s.min(0.20);
+        let light_min = 1.0 - target_max_l;
+        let light_max = 1.0 - target_min_l;
+        let clamped_l = l.clamp(light_min, light_max);
+        if (clamped_s - s).abs() < 1e-4 && (clamped_l - l).abs() < 1e-4 {
+            return hex.to_string();
+        }
+        s = clamped_s;
+        l = clamped_l;
+    }
+
+    let (nr, ng, nb) = hsl_to_rgb(h, s, l);
+    rgb_to_hex(nr, ng, nb)
+}
+
 fn shortest_angle_dist(a: f64, b: f64) -> f64 {
     (b - a + 180.0) % 360.0 - 180.0
 }
@@ -338,33 +397,62 @@ pub(crate) fn parse_matugen_palette(json_data: &serde_json::Value, req_mode: &st
     };
 
     let mut colors = HashMap::new();
-    colors.insert("primary".into(), get_color("primary", "#c8a8e0"));
-    colors.insert("on_primary".into(), get_color("on_primary", if is_dark { "#3b255a" } else { "#1a1520" }));
+
+    // Primary, Secondary, Tertiary accents with chroma & tone curves
+    let raw_primary = get_color("primary", "#c8a8e0");
+    let primary = refine_accent_color(&raw_primary, is_dark);
+    colors.insert("primary".into(), primary.clone());
+
+    let raw_secondary = get_color("secondary", "#d4b0e8");
+    let secondary = refine_accent_color(&raw_secondary, is_dark);
+    colors.insert("secondary".into(), secondary.clone());
+
+    let raw_tertiary = get_color("tertiary", if is_dark { "#efb8c8" } else { "#7d5260" });
+    let tertiary = refine_accent_color(&raw_tertiary, is_dark);
+    colors.insert("tertiary".into(), tertiary.clone());
+
+    let raw_on_primary = get_color("on_primary", if is_dark { "#3b255a" } else { "#1a1520" });
+    let on_primary = ensure_wcag_contrast(&raw_on_primary, &primary, 4.5, !is_dark);
+    colors.insert("on_primary".into(), on_primary);
+
     colors.insert("primary_container".into(), get_color("primary_container", if is_dark { "#4f378b" } else { "#eaddff" }));
     colors.insert("on_primary_container".into(), get_color("on_primary_container", if is_dark { "#eaddff" } else { "#21005d" }));
     colors.insert("inverse_primary".into(), get_color("inverse_primary", "#9a7ab5"));
-    colors.insert("secondary".into(), get_color("secondary", "#d4b0e8"));
-    colors.insert("on_secondary".into(), get_color("on_secondary", if is_dark { "#381e72" } else { "#ffffff" }));
+
+    let raw_on_secondary = get_color("on_secondary", if is_dark { "#381e72" } else { "#ffffff" });
+    let on_secondary = ensure_wcag_contrast(&raw_on_secondary, &secondary, 4.5, !is_dark);
+    colors.insert("on_secondary".into(), on_secondary);
+
     colors.insert("secondary_container".into(), get_color("secondary_container", if is_dark { "#4a4458" } else { "#e8def8" }));
     colors.insert("on_secondary_container".into(), get_color("on_secondary_container", if is_dark { "#e8def8" } else { "#1d192b" }));
-    colors.insert("tertiary".into(), get_color("tertiary", if is_dark { "#efb8c8" } else { "#7d5260" }));
-    colors.insert("on_tertiary".into(), get_color("on_tertiary", if is_dark { "#492532" } else { "#ffffff" }));
+
+    let raw_on_tertiary = get_color("on_tertiary", if is_dark { "#492532" } else { "#ffffff" });
+    let on_tertiary = ensure_wcag_contrast(&raw_on_tertiary, &tertiary, 4.5, !is_dark);
+    colors.insert("on_tertiary".into(), on_tertiary);
+
     colors.insert("tertiary_container".into(), get_color("tertiary_container", if is_dark { "#633b48" } else { "#ffd8e4" }));
     colors.insert("on_tertiary_container".into(), get_color("on_tertiary_container", if is_dark { "#ffd8e4" } else { "#31111d" }));
 
     // HCT Surface Elevation Hierarchy
-    // Level 0: Base / Perimeter
-    colors.insert("surface".into(), get_color("surface", if is_dark { "#151218" } else { "#faf1f9" }));
-    colors.insert("surface_dim".into(), get_color("surface_dim", if is_dark { "#151218" } else { "#ded8e1" }));
-    colors.insert("surface_bright".into(), get_color("surface_bright", if is_dark { "#3b383e" } else { "#faf1f9" }));
-    colors.insert("surface_container_lowest".into(), get_color("surface_container_lowest", if is_dark { "#0f0d13" } else { "#ffffff" }));
-    // Level 1: Low / Medium containers (Dashboard, WallpaperDrawer, Bento)
-    colors.insert("surface_container_low".into(), get_color("surface_container_low", if is_dark { "#1d1a20" } else { "#f7f2fa" }));
-    colors.insert("surface_container".into(), get_color("surface_container", if is_dark { "#211e24" } else { "#f3ebf2" }));
-    // Level 2: High / Highest containers (Cards, TaskCard, Pills)
-    colors.insert("surface_container_high".into(), get_color("surface_container_high", if is_dark { "#2c292f" } else { "#ede3ec" }));
-    colors.insert("surface_container_highest".into(), get_color("surface_container_highest", if is_dark { "#36333a" } else { "#e6dde5" }));
-    colors.insert("surface_variant".into(), get_color("surface_variant", if is_dark { "#49454f" } else { "#e7e0ec" }));
+    let raw_surface = get_color("surface", if is_dark { "#151218" } else { "#faf1f9" });
+    let raw_surface_dim = get_color("surface_dim", if is_dark { "#151218" } else { "#ded8e1" });
+    let raw_surface_bright = get_color("surface_bright", if is_dark { "#3b383e" } else { "#faf1f9" });
+    let raw_surface_lowest = get_color("surface_container_lowest", if is_dark { "#0f0d13" } else { "#ffffff" });
+    let raw_surface_low = get_color("surface_container_low", if is_dark { "#1d1a20" } else { "#f7f2fa" });
+    let raw_surface_container = get_color("surface_container", if is_dark { "#211e24" } else { "#f3ebf2" });
+    let raw_surface_high = get_color("surface_container_high", if is_dark { "#2c292f" } else { "#ede3ec" });
+    let raw_surface_highest = get_color("surface_container_highest", if is_dark { "#36333a" } else { "#e6dde5" });
+    let raw_surface_variant = get_color("surface_variant", if is_dark { "#49454f" } else { "#e7e0ec" });
+
+    colors.insert("surface".into(), refine_surface_color(&raw_surface, is_dark, 0.06, 0.12));
+    colors.insert("surface_dim".into(), refine_surface_color(&raw_surface_dim, is_dark, 0.05, 0.12));
+    colors.insert("surface_bright".into(), refine_surface_color(&raw_surface_bright, is_dark, 0.18, 0.28));
+    colors.insert("surface_container_lowest".into(), refine_surface_color(&raw_surface_lowest, is_dark, 0.03, 0.08));
+    colors.insert("surface_container_low".into(), refine_surface_color(&raw_surface_low, is_dark, 0.09, 0.14));
+    colors.insert("surface_container".into(), refine_surface_color(&raw_surface_container, is_dark, 0.11, 0.16));
+    colors.insert("surface_container_high".into(), refine_surface_color(&raw_surface_high, is_dark, 0.15, 0.20));
+    colors.insert("surface_container_highest".into(), refine_surface_color(&raw_surface_highest, is_dark, 0.18, 0.24));
+    colors.insert("surface_variant".into(), refine_surface_color(&raw_surface_variant, is_dark, 0.22, 0.32));
 
     // Raw text & icon tokens from matugen
     let raw_on_surface = get_color("on_surface", if is_dark { "#e7e0e8" } else { "#1d1b1e" });
@@ -912,5 +1000,43 @@ mod tests {
         );
         assert!(cr_on_surface >= 4.5, "on_surface contrast {} < 4.5", cr_on_surface);
         assert!(cr_on_surface_var >= 4.5, "on_surface_variant contrast {} < 4.5", cr_on_surface_var);
+    }
+
+    #[test]
+    fn test_refine_accent_color_clamps_saturation_and_tone() {
+        // Washed out accent (muddy gray) should be boosted to minimal aesthetic saturation
+        let washed_out = "#808080";
+        let refined_dark = refine_accent_color(washed_out, true);
+        let (_, s_dark, l_dark) = rgb_to_hsl(
+            hex_to_rgb(&refined_dark).0,
+            hex_to_rgb(&refined_dark).1,
+            hex_to_rgb(&refined_dark).2,
+        );
+        assert!(s_dark >= 0.30, "Dark mode accent saturation {} should be >= 0.30", s_dark);
+        assert!(l_dark >= 0.70 && l_dark <= 0.85, "Dark mode accent lightness {} should be in [0.70, 0.85]", l_dark);
+
+        // Blinding neon accent should be clamped to avoid eye strain
+        let neon = "#00ffff"; // 100% saturation
+        let refined_neon = refine_accent_color(neon, true);
+        let (_, s_neon, _) = rgb_to_hsl(
+            hex_to_rgb(&refined_neon).0,
+            hex_to_rgb(&refined_neon).1,
+            hex_to_rgb(&refined_neon).2,
+        );
+        assert!(s_neon <= 0.73, "Neon accent saturation {} should be clamped <= 0.73", s_neon);
+    }
+
+    #[test]
+    fn test_refine_surface_color_bounds_elevation() {
+        // Washed out bright surface in dark mode should be clamped into deep range
+        let washed_surface = "#4a4a55";
+        let refined = refine_surface_color(washed_surface, true, 0.06, 0.12);
+        let (_, s, l) = rgb_to_hsl(
+            hex_to_rgb(&refined).0,
+            hex_to_rgb(&refined).1,
+            hex_to_rgb(&refined).2,
+        );
+        assert!(l <= 0.13, "Refined dark surface lightness {} should be <= 0.13", l);
+        assert!(s <= 0.19, "Refined dark surface saturation {} should be <= 0.19", s);
     }
 }
