@@ -219,6 +219,27 @@ fn detect_language(explicit: Option<Lang>) -> Lang {
     }
 }
 
+fn expand_xdg_path(raw: &str) -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    let xdg_config = std::env::var("XDG_CONFIG_HOME")
+        .unwrap_or_else(|_| format!("{}/.config", home));
+    let xdg_cache = std::env::var("XDG_CACHE_HOME")
+        .unwrap_or_else(|_| format!("{}/.cache", home));
+    let xdg_state = std::env::var("XDG_STATE_HOME")
+        .unwrap_or_else(|_| format!("{}/.local/state", home));
+
+    PathBuf::from(
+        raw.replace("${XDG_CONFIG_HOME}", &xdg_config)
+            .replace("$XDG_CONFIG_HOME", &xdg_config)
+            .replace("${XDG_CACHE_HOME}", &xdg_cache)
+            .replace("$XDG_CACHE_HOME", &xdg_cache)
+            .replace("${XDG_STATE_HOME}", &xdg_state)
+            .replace("$XDG_STATE_HOME", &xdg_state)
+            .replace("${HOME}", &home)
+            .replace("$HOME", &home),
+    )
+}
+
 fn find_manifest() -> Option<PathBuf> {
     // shortcut: look in current dir then walk up to .git root, upgrade if twili is installed in /usr/share
     let mut dir = std::env::current_dir().ok()?;
@@ -494,10 +515,8 @@ fn run_doctor(lang: Lang) {
 
     // 6. User directories
     if let Some(dirs) = manifest.directories.as_ref().and_then(|d| d.paths.as_ref()) {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
         for p in dirs {
-            let expanded = p.replace("$HOME", &home).replace("${HOME}", &home);
-            let dir_path = PathBuf::from(&expanded);
+            let dir_path = expand_xdg_path(p);
             let is_ok = dir_path.is_dir();
             checks.push(DiagnosticCheck {
                 category: "directory",
@@ -505,7 +524,7 @@ fn run_doctor(lang: Lang) {
                 expected: "directory exists".into(),
                 actual: if is_ok { "directory exists".into() } else { "missing".into() },
                 is_ok,
-                detail: expanded,
+                detail: dir_path.to_string_lossy().into_owned(),
                 remediation: if is_ok { None } else {
                     match lang {
                         Lang::Es => Some("Ejecuta 'twili install' para crear los directorios".into()),
@@ -1125,10 +1144,8 @@ fn run_delta(lang: Lang) {
 
     let mut missing_directories = Vec::new();
     if let Some(dirs) = manifest.directories.as_ref().and_then(|d| d.paths.as_ref()) {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
         for p in dirs {
-            let expanded = p.replace("$HOME", &home).replace("${HOME}", &home);
-            if !Path::new(&expanded).is_dir() {
+            if !expand_xdg_path(p).is_dir() {
                 missing_directories.push(p.clone());
             }
         }
@@ -1334,13 +1351,11 @@ fn run_install(dry_run: bool, lang: Lang) {
         let _ = theme::apply_preset("dark");
     }
 
-    // 6. Ensure user directories
+    // 7. Ensure user directories
     if let Some(dirs) = manifest.directories.as_ref().and_then(|d| d.paths.as_ref()) {
         println!("\x1b[1;36mCreando estructura de directorios de usuario...\x1b[0m");
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
         for p in dirs {
-            let expanded = p.replace("$HOME", &home).replace("${HOME}", &home);
-            let dir_path = PathBuf::from(&expanded);
+            let dir_path = expand_xdg_path(p);
             if !dir_path.exists() {
                 if let Err(e) = fs::create_dir_all(&dir_path) {
                     eprintln!("  \x1b[31m✖\x1b[0m Error creando {}: {}", dir_path.display(), e);
@@ -1485,5 +1500,12 @@ mod guard_tests {
         assert!(!should_apply_ac_power_profile(false, true));
         assert!(!should_apply_ac_power_profile(false, false));
         assert!(should_apply_ac_power_profile(true, false));
+    }
+
+    #[test]
+    fn test_expand_xdg_path_resolves_vars() {
+        let p = super::expand_xdg_path("$XDG_CACHE_HOME/twili");
+        assert!(p.to_string_lossy().ends_with("/twili"));
+        assert!(!p.to_string_lossy().contains("$XDG_CACHE_HOME"));
     }
 }
