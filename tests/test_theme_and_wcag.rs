@@ -58,6 +58,22 @@ fn test_wcag_thresholds_for_standard_palettes() {
         "Light mode terminal contrast ratio {} must meet WCAG AA normal text threshold (>= 4.5)",
         light_ratio
     );
+
+    for (mode, pal) in [("dark", &dark_palette), ("light", &light_palette)] {
+        let bg = pal.get("background").unwrap();
+        for idx in 1..=6 {
+            let k = format!("color{}", idx);
+            let cr = contrast_ratio(pal.get(k.as_str()).unwrap(), bg);
+            assert!(cr >= 3.0, "Standard {} {} contrast {:.2} < 3.0", mode, k, cr);
+        }
+        let c8 = contrast_ratio(pal.get("color8").unwrap(), bg);
+        assert!(c8 >= 3.0, "Standard {} color8 contrast {:.2} < 3.0", mode, c8);
+        let sel = contrast_ratio(
+            pal.get("selection_foreground").unwrap(),
+            pal.get("selection_background").unwrap(),
+        );
+        assert!(sel >= 4.5, "Standard {} selection contrast {:.2} < 4.5", mode, sel);
+    }
 }
 
 #[test]
@@ -78,6 +94,8 @@ fn test_minijinja_template_rendering_all_targets() {
     let mut colors_dict: HashMap<&str, &str> = HashMap::new();
     colors_dict.insert("background", "#1e1e2e");
     colors_dict.insert("surface", "#181825");
+    colors_dict.insert("surface_container_lowest", "#11111b");
+    colors_dict.insert("surface_container_low", "#1e1e2e");
     colors_dict.insert("surface_container", "#313244");
     colors_dict.insert("surface_container_high", "#45475a");
     colors_dict.insert("on_surface", "#cdd6f4");
@@ -89,6 +107,7 @@ fn test_minijinja_template_rendering_all_targets() {
     colors_dict.insert("outline", "#585b70");
     colors_dict.insert("outline_variant", "#45475a");
     colors_dict.insert("error", "#f38ba8");
+    colors_dict.insert("on_error", "#11111b");
     colors_dict.insert("success", "#a6e3a1");
     colors_dict.insert("warning", "#f9e2af");
     colors_dict.insert("scrim", "#000000");

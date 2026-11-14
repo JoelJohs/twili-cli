@@ -2,12 +2,16 @@
 @define-color accent_color {{colors.primary}};
 @define-color accent_bg_color {{colors.primary}};
 @define-color accent_fg_color {{colors.on_primary}};
-@define-color window_bg_color {{colors.background}};
+@define-color window_bg_color {{colors.surface}};
 @define-color window_fg_color {{colors.on_surface}};
 @define-color view_bg_color {{colors.surface}};
 @define-color view_fg_color {{colors.on_surface}};
 @define-color headerbar_bg_color {{colors.surface_container}};
 @define-color headerbar_fg_color {{colors.on_surface}};
+@define-color headerbar_border_color {{colors.outline_variant}};
+@define-color sidebar_bg_color {{colors.surface_container_low}};
+@define-color sidebar_fg_color {{colors.on_surface}};
+@define-color sidebar_backdrop_color {{colors.surface_container_lowest}};
 @define-color popover_bg_color {{colors.surface_container_high}};
 @define-color popover_fg_color {{colors.on_surface}};
 @define-color card_bg_color {{colors.surface_container}};
@@ -16,4 +20,5 @@
 @define-color dialog_fg_color {{colors.on_surface}};
 @define-color destructive_color {{colors.error}};
 @define-color destructive_bg_color {{colors.error}};
-@define-color destructive_fg_color {{colors.on_primary}};
+@define-color destructive_fg_color {{colors.on_error | default(colors.on_primary)}};
+@define-color scrollbar_outline_color {{colors.outline_variant}};

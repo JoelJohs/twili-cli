@@ -225,6 +225,7 @@ fn synthesize_ansi_palette(
     primary_hex: &str,
     is_dark: bool,
     bg_hex: &str,
+    sel_bg_hex: &str,
     on_surface_hex: &str,
     outline_hex: &str,
 ) -> HashMap<String, String> {
@@ -259,12 +260,12 @@ fn synthesize_ansi_palette(
             let (r, g, b) = hsl_to_rgb(gray_h, 0.25_f64.min(gray_s), curr_gray_l8);
             rgb_to_hex(r, g, b)
         };
-        while contrast_ratio(&term8, bg_hex) < 5.0 && curr_gray_l8 < 0.88 {
+        while contrast_ratio(&term8, bg_hex) < 3.5 && curr_gray_l8 < 0.88 {
             curr_gray_l8 += 0.02;
             let (r, g, b) = hsl_to_rgb(gray_h, 0.25_f64.min(gray_s), curr_gray_l8);
             term8 = rgb_to_hex(r, g, b);
         }
-        palette.insert("term8".into(), term8);
+        palette.insert("term8".into(), ensure_wcag_contrast(&term8, bg_hex, 3.0, true));
         palette.insert("term15".into(), "#ffffff".into());
 
         // term_command
@@ -285,12 +286,12 @@ fn synthesize_ansi_palette(
             let mut curr_l = target_l;
             let (r, g, b) = hsl_to_rgb(h, target_s, curr_l);
             let mut c_hex = rgb_to_hex(r, g, b);
-            while contrast_ratio(&c_hex, bg_hex) < min_cr && curr_l < 0.92 {
+            while contrast_ratio(&c_hex, bg_hex) < min_cr && curr_l < 0.94 {
                 curr_l += 0.02;
                 let (r, g, b) = hsl_to_rgb(h, target_s, curr_l);
                 c_hex = rgb_to_hex(r, g, b);
             }
-            palette.insert(format!("term{}", idx), c_hex);
+            palette.insert(format!("term{}", idx), ensure_wcag_contrast(&c_hex, bg_hex, 4.5, true));
 
             let mut bright_l = 0.88_f64.min(curr_l + 0.10);
             let bright_s = 0.75_f64.min(target_s + 0.06);
@@ -301,7 +302,7 @@ fn synthesize_ansi_palette(
                 let (rb, gb, bb) = hsl_to_rgb(h, bright_s, bright_l);
                 b_hex = rgb_to_hex(rb, gb, bb);
             }
-            palette.insert(format!("term{}", idx + 8), b_hex);
+            palette.insert(format!("term{}", idx + 8), ensure_wcag_contrast(&b_hex, bg_hex, 4.5, true));
         }
     } else {
         let target_s = 0.60_f64.max(0.85_f64.min(s_prim * 1.2));
@@ -330,12 +331,12 @@ fn synthesize_ansi_palette(
             let (r, g, b) = hsl_to_rgb(gray_h, 0.20_f64.min(gray_s), curr_gray_l8);
             rgb_to_hex(r, g, b)
         };
-        while contrast_ratio(&term8, bg_hex) < 6.5 && curr_gray_l8 > 0.05 {
+        while contrast_ratio(&term8, bg_hex) < 4.5 && curr_gray_l8 > 0.08 {
             curr_gray_l8 -= 0.02;
             let (r, g, b) = hsl_to_rgb(gray_h, 0.20_f64.min(gray_s), curr_gray_l8);
             term8 = rgb_to_hex(r, g, b);
         }
-        palette.insert("term8".into(), term8);
+        palette.insert("term8".into(), ensure_wcag_contrast(&term8, bg_hex, 3.0, false));
         palette.insert("term15".into(), "#000000".into());
 
         for (idx, target_h) in canonical_hues {
@@ -343,25 +344,39 @@ fn synthesize_ansi_palette(
             let mut curr_l = target_l;
             let (r, g, b) = hsl_to_rgb(h, target_s, curr_l);
             let mut c_hex = rgb_to_hex(r, g, b);
-            while contrast_ratio(&c_hex, bg_hex) < min_cr && curr_l > 0.10 {
+            while contrast_ratio(&c_hex, bg_hex) < min_cr && curr_l > 0.06 {
                 curr_l -= 0.02;
                 let (r, g, b) = hsl_to_rgb(h, target_s, curr_l);
                 c_hex = rgb_to_hex(r, g, b);
             }
-            palette.insert(format!("term{}", idx), c_hex);
+            palette.insert(format!("term{}", idx), ensure_wcag_contrast(&c_hex, bg_hex, 4.5, false));
 
             let mut bright_l = 0.20_f64.max(curr_l - 0.10);
             let bright_s = 0.95_f64.min(target_s + 0.12);
             let (rb, gb, bb) = hsl_to_rgb(h, bright_s, bright_l);
             let mut b_hex = rgb_to_hex(rb, gb, bb);
-            while contrast_ratio(&b_hex, bg_hex) < min_bright_cr && bright_l > 0.18 {
-                bright_l -= 0.01;
+            while contrast_ratio(&b_hex, bg_hex) < min_bright_cr && bright_l > 0.06 {
+                bright_l -= 0.02;
                 let (rb, gb, bb) = hsl_to_rgb(h, bright_s, bright_l);
                 b_hex = rgb_to_hex(rb, gb, bb);
             }
-            palette.insert(format!("term{}", idx + 8), b_hex);
+            palette.insert(format!("term{}", idx + 8), ensure_wcag_contrast(&b_hex, bg_hex, 4.5, false));
         }
     }
+
+    let term_fg = ensure_wcag_contrast(on_surface_hex, bg_hex, 7.0, is_dark);
+    let term_sel_fg = ensure_wcag_contrast(&term_fg, sel_bg_hex, 4.5, is_dark);
+    let term_cursor = ensure_wcag_contrast(primary_hex, bg_hex, 4.5, is_dark);
+    let term_cursor_text = ensure_wcag_contrast(bg_hex, &term_cursor, 4.5, !is_dark);
+    let term_url = ensure_wcag_contrast(primary_hex, bg_hex, 4.5, is_dark);
+
+    palette.insert("term_bg".into(), bg_hex.to_string());
+    palette.insert("term_fg".into(), term_fg);
+    palette.insert("term_sel_bg".into(), sel_bg_hex.to_string());
+    palette.insert("term_sel_fg".into(), term_sel_fg);
+    palette.insert("term_cursor".into(), term_cursor);
+    palette.insert("term_cursor_text".into(), term_cursor_text);
+    palette.insert("term_url".into(), term_url);
 
     palette
 }
@@ -463,12 +478,17 @@ pub(crate) fn parse_matugen_palette(json_data: &serde_json::Value, req_mode: &st
     let on_surface = ensure_wcag_contrast(&raw_on_surface, &card_bg, 4.5, is_dark);
     let on_surface_variant = ensure_wcag_contrast(&raw_on_surface_variant, &card_bg, 4.5, is_dark);
 
+    let error_hex = get_color("error", if is_dark { "#ffb4ab" } else { "#ba1a1a" });
+    let raw_on_error = get_color("on_error", if is_dark { "#690005" } else { "#ffffff" });
+    let on_error = ensure_wcag_contrast(&raw_on_error, &error_hex, 4.5, !is_dark);
+
     colors.insert("on_surface".into(), on_surface);
     colors.insert("on_surface_variant".into(), on_surface_variant);
-    colors.insert("background".into(), get_color("background", if is_dark { "#151218" } else { "#fff7fd" }));
+    colors.insert("background".into(), colors["surface"].clone());
     colors.insert("outline".into(), get_color("outline", if is_dark { "#958e99" } else { "#7c757e" }));
     colors.insert("outline_variant".into(), get_color("outline_variant", if is_dark { "#4a454e" } else { "#cdc4ce" }));
-    colors.insert("error".into(), get_color("error", if is_dark { "#ffb4ab" } else { "#ba1a1a" }));
+    colors.insert("error".into(), error_hex);
+    colors.insert("on_error".into(), on_error);
     colors.insert("success".into(), get_color("success", "#92e8ae"));
     colors.insert("warning".into(), get_color("warning", "#e8bd92"));
     colors.insert("scrim".into(), get_color("scrim", "#000000"));
@@ -476,7 +496,8 @@ pub(crate) fn parse_matugen_palette(json_data: &serde_json::Value, req_mode: &st
     let ansi = synthesize_ansi_palette(
         &colors["primary"],
         is_dark,
-        &colors["background"],
+        &colors["surface"],
+        &colors["surface_container_high"],
         &colors["on_surface"],
         &colors["outline"],
     );
@@ -509,19 +530,20 @@ pub fn get_standard_terminal_palette(mode: &str) -> HashMap<&'static str, &'stat
         m.insert("color0", "#ffffff");
         m.insert("color1", "#dc2626");
         m.insert("color2", "#16a34a");
-        m.insert("color3", "#ca8a04");
+        m.insert("color3", "#a16207");
         m.insert("color4", "#2563eb");
         m.insert("color5", "#9333ea");
         m.insert("color6", "#0891b2");
         m.insert("color7", "#3f3f46");
-        m.insert("color8", "#94a3b8");
-        m.insert("color9", "#ef4444");
-        m.insert("color10", "#22c55e");
-        m.insert("color11", "#eab308");
-        m.insert("color12", "#3b82f6");
-        m.insert("color13", "#a855f7");
-        m.insert("color14", "#06b6d4");
+        m.insert("color8", "#64748b");
+        m.insert("color9", "#dc2626");
+        m.insert("color10", "#15803d");
+        m.insert("color11", "#a16207");
+        m.insert("color12", "#1d4ed8");
+        m.insert("color13", "#7e22ce");
+        m.insert("color14", "#0e7490");
         m.insert("color15", "#000000");
+        m.insert("url_color", "#1d4ed8");
     } else {
         m.insert("background", "#000000");
         m.insert("foreground", "#ffffff");
@@ -545,6 +567,7 @@ pub fn get_standard_terminal_palette(mode: &str) -> HashMap<&'static str, &'stat
         m.insert("color13", "#c084fc");
         m.insert("color14", "#22d3ee");
         m.insert("color15", "#ffffff");
+        m.insert("url_color", "#60a5fa");
     }
     m
 }
@@ -621,7 +644,29 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
     }
 
     let terminal_mode = if state.mode == "light" { "light" } else { "dark" };
-    let terminal_palette = get_standard_terminal_palette(terminal_mode);
+    let mut terminal_palette: HashMap<String, String> = get_standard_terminal_palette(terminal_mode)
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    for i in 0..16 {
+        let tk = format!("term{}", i);
+        if let Some(val) = state.colors.get(&tk) {
+            terminal_palette.insert(format!("color{}", i), val.clone());
+        }
+    }
+    for (src_key, dst_key) in [
+        ("term_bg", "background"),
+        ("term_fg", "foreground"),
+        ("term_sel_bg", "selection_background"),
+        ("term_sel_fg", "selection_foreground"),
+        ("term_cursor", "cursor"),
+        ("term_cursor_text", "cursor_text"),
+        ("term_url", "url_color"),
+    ] {
+        if let Some(val) = state.colors.get(src_key) {
+            terminal_palette.insert(dst_key.to_string(), val.clone());
+        }
+    }
 
     let targets: Vec<(&str, PathBuf, PathBuf)> = vec![
         ("hyprland_lua", templates_dir.join("hyprland").join("generated.lua.j2"), config_home.join("hypr").join("scheme").join("generated.lua")),
@@ -1077,5 +1122,57 @@ mod tests {
         );
         assert!(l <= 0.13, "Refined dark surface lightness {} should be <= 0.13", l);
         assert!(s <= 0.19, "Refined dark surface saturation {} should be <= 0.19", s);
+    }
+
+    #[test]
+    fn test_ansi_and_gtk_wcag_contrast_both_modes() {
+        let mock_matugen = serde_json::json!({
+            "colors": {
+                "primary": { "dark": { "color": "#b9bff4" }, "light": { "color": "#4f568c" } },
+                "secondary": { "dark": { "color": "#c2c3df" }, "light": { "color": "#5b5d72" } },
+                "surface": { "dark": { "color": "#131318" }, "light": { "color": "#fbf8ff" } },
+                "surface_container": { "dark": { "color": "#1f1f25" }, "light": { "color": "#efedf4" } },
+                "surface_container_high": { "dark": { "color": "#29292f" }, "light": { "color": "#e9e7ef" } },
+                "surface_container_highest": { "dark": { "color": "#34343a" }, "light": { "color": "#e4e1e9" } },
+                "on_surface": { "dark": { "color": "#e4e1e9" }, "light": { "color": "#1b1b21" } },
+                "on_surface_variant": { "dark": { "color": "#c7c5d0" }, "light": { "color": "#46464f" } },
+                "outline": { "dark": { "color": "#90909a" }, "light": { "color": "#777680" } },
+                "error": { "dark": { "color": "#ffb4ab" }, "light": { "color": "#ba1a1a" } }
+            }
+        });
+
+        for mode in ["dark", "light"] {
+            let (_, colors) = parse_matugen_palette(&mock_matugen, mode);
+            let bg = &colors["term_bg"];
+            for idx in (1..=6).chain(9..=14) {
+                let key = format!("term{}", idx);
+                let cr = contrast_ratio(&colors[&key], bg);
+                assert!(cr >= 4.5, "{} in {} mode has contrast {:.2} < 4.5", key, mode, cr);
+            }
+            assert!(contrast_ratio(&colors["term8"], bg) >= 3.0, "term8 in {} mode < 3.0", mode);
+            assert!(contrast_ratio(&colors["term_fg"], bg) >= 7.0, "term_fg in {} mode < 7.0", mode);
+            assert!(contrast_ratio(&colors["term_url"], bg) >= 4.5, "term_url in {} mode < 4.5", mode);
+            assert!(contrast_ratio(&colors["term_cursor"], bg) >= 4.5, "term_cursor in {} mode < 4.5", mode);
+            assert!(
+                contrast_ratio(&colors["term_sel_fg"], &colors["term_sel_bg"]) >= 4.5,
+                "selection_foreground in {} mode < 4.5",
+                mode
+            );
+            assert!(
+                contrast_ratio(&colors["on_surface"], &colors["surface"]) >= 4.5,
+                "GTK window_fg_color in {} mode < 4.5",
+                mode
+            );
+            assert!(
+                contrast_ratio(&colors["on_primary"], &colors["primary"]) >= 4.5,
+                "GTK accent_fg_color in {} mode < 4.5",
+                mode
+            );
+            assert!(
+                contrast_ratio(&colors["on_error"], &colors["error"]) >= 4.5,
+                "GTK destructive_fg_color in {} mode < 4.5",
+                mode
+            );
+        }
     }
 }
