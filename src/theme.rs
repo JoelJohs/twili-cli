@@ -567,6 +567,37 @@ fn find_templates_dir() -> PathBuf {
     PathBuf::from("/usr/share/twili/templates")
 }
 
+pub fn resolve_lock_wallpaper(wall_path: &Path) -> String {
+    if !wall_path.is_file() {
+        return "screenshot".to_string();
+    }
+    let ext = wall_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+
+    if matches!(ext.as_str(), "mp4" | "webm" | "mkv" | "gif" | "webp") {
+        let png_path = crate::wallpaper::get_cache_dir().join("lock_wallpaper.png");
+        if let Some(p) = png_path.parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        let mut args = vec!["-y"];
+        if matches!(ext.as_str(), "mp4" | "webm" | "mkv") {
+            args.extend(["-ss", "00:00:01"]);
+        }
+        let in_str = wall_path.to_string_lossy();
+        let out_str = png_path.to_string_lossy();
+        args.extend(["-i", in_str.as_ref(), "-frames:v", "1", "-update", "1", out_str.as_ref()]);
+        if Command::new("ffmpeg").args(&args).output().is_ok_and(|o| o.status.success()) && png_path.is_file() {
+            return out_str.into_owned();
+        }
+        return "screenshot".to_string();
+    }
+
+    wall_path.to_string_lossy().into_owned()
+}
+
 pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
     let config_home = std::env::var("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -603,6 +634,13 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         ("kvantum_svg", templates_dir.join("kvantum").join("Twili.svg.j2"), config_home.join("Kvantum").join("Twili").join("Twili.svg")),
     ];
 
+    let lock_wallpaper = state
+        .wallpaper_path
+        .as_deref()
+        .map(Path::new)
+        .map(resolve_lock_wallpaper)
+        .unwrap_or_else(|| "screenshot".to_string());
+
     let env = Environment::new();
     for (name, tmpl_path, out_path) in targets {
         if !tmpl_path.is_file() {
@@ -615,6 +653,7 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
             mode => state.mode,
             colors => colors_dict,
             terminal => terminal_palette,
+            lock_wallpaper => lock_wallpaper,
         }).map_err(|e| format!("Error renderizando {}: {}", name, e))?;
 
         if let Some(parent) = out_path.parent() {

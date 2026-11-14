@@ -128,5 +128,24 @@ fn test_minijinja_template_rendering_all_targets() {
             tmpl_rel,
             rendered
         );
+
+        if tmpl_rel == "hyprland/colors.conf.j2" {
+            for alias in [
+                "$text_primary",
+                "$text_secondary",
+                "$text_muted",
+                "$accent",
+                "$surface_bg",
+                "$surface_border",
+                "$error_color",
+                "$lock_wallpaper = screenshot",
+            ] {
+                assert!(
+                    rendered.contains(alias),
+                    "colors.conf.j2 must export Hyprlock variable '{}'",
+                    alias
+                );
+            }
+        }
     }
 }

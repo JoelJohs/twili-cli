@@ -284,3 +284,24 @@ fn test_qmllint_syntax_validation() {
 
     assert!(status.success(), "qmllint reportó errores de sintaxis en los archivos QML");
 }
+
+#[test]
+fn test_hyprland_rules_consolidation_contract() {
+    let window_rules = fs::read_to_string("src/hyprland/files/rules/window_rules.lua")
+        .expect("failed to read window_rules.lua");
+    let workspaces = fs::read_to_string("src/hyprland/files/rules/workspaces.lua")
+        .expect("failed to read workspaces.lua");
+
+    assert!(
+        !window_rules.contains("windowrulev2"),
+        "window_rules.lua must not contain dead windowrulev2 assignments"
+    );
+    assert!(
+        !workspaces.contains("hl.window_rule"),
+        "workspaces.lua must not contain hl.window_rule (move to window_rules.lua)"
+    );
+    assert!(
+        workspaces.contains("hl.workspace_rule"),
+        "workspaces.lua must define hl.workspace_rule entries"
+    );
+}

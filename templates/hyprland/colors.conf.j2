@@ -10,3 +10,13 @@ $on_surface_variant = rgb({{colors.on_surface_variant_strip}})
 $outline = rgb({{colors.outline_strip}})
 $outline_variant = rgb({{colors.outline_variant_strip}})
 $error = rgb({{colors.error_strip}})
+
+# Hyprlock semantic aliases & active wallpaper
+$text_primary = rgb({{colors.on_surface_strip}})
+$text_secondary = rgb({{colors.on_surface_variant_strip}})
+$text_muted = rgb({{colors.outline_strip}})
+$accent = rgb({{colors.primary_strip}})
+$surface_bg = rgba({{colors.surface_container_strip}}eb)
+$surface_border = rgba({{colors.outline_variant_strip}}55)
+$error_color = rgb({{colors.error_strip}})
+$lock_wallpaper = {{ lock_wallpaper | default("screenshot") }}
