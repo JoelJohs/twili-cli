@@ -605,13 +605,22 @@ fn get_active_workspace_window_count() -> i32 {
 fn get_hyprland_socket2_path() -> Option<PathBuf> {
     let xdg_runtime = std::env::var("XDG_RUNTIME_DIR")
         .unwrap_or_else(|_| format!("/run/user/{}", unsafe { libc::getuid() }));
-    let his = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
-    let path = PathBuf::from(xdg_runtime).join("hypr").join(his).join(".socket2.sock");
-    if path.exists() {
-        Some(path)
-    } else {
-        None
+    let hypr_dir = PathBuf::from(&xdg_runtime).join("hypr");
+    if let Ok(his) = std::env::var("HYPRLAND_INSTANCE_SIGNATURE") {
+        let path = hypr_dir.join(his).join(".socket2.sock");
+        if path.exists() {
+            return Some(path);
+        }
     }
+    if let Ok(entries) = fs::read_dir(&hypr_dir) {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join(".socket2.sock");
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 fn is_ac_online() -> bool {
@@ -657,26 +666,42 @@ fn is_auto_power_profile_enabled() -> bool {
     true
 }
 
+static STOP_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn handle_guard_signal(_: libc::c_int) {
+    STOP_GUARD.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn should_apply_ac_power_profile(auto_enabled: bool, gamer_active: bool) -> bool {
+    auto_enabled && !gamer_active
+}
+
 fn run_guard() {
-    let socket_path = match get_hyprland_socket2_path() {
-        Some(p) => p,
-        None => {
-            eprintln!("Error: No se encontró el socket de eventos de Hyprland (.socket2.sock)");
-            std::process::exit(1);
-        }
-    };
+    use std::io::{BufRead, BufReader, ErrorKind};
+    use std::os::unix::net::UnixStream;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    unsafe {
+        libc::signal(libc::SIGTERM, handle_guard_signal as *const () as usize);
+        libc::signal(libc::SIGINT, handle_guard_signal as *const () as usize);
+        libc::signal(libc::SIGHUP, handle_guard_signal as *const () as usize);
+    }
 
     println!("Iniciando guardián de wallpaper y energía en Rust...");
 
     // Monitoreo térmico y transición de perfil de energía AC / Batería
     std::thread::spawn(|| {
         let mut last_ac = is_ac_online();
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(2));
+        while !STOP_GUARD.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_secs(2));
+            if STOP_GUARD.load(Ordering::Relaxed) {
+                break;
+            }
             let current_ac = is_ac_online();
             if current_ac != last_ac {
                 last_ac = current_ac;
-                if is_auto_power_profile_enabled() && !gamer::is_gamer_mode_active() {
+                if should_apply_ac_power_profile(is_auto_power_profile_enabled(), gamer::is_gamer_mode_active()) {
                     let target_profile = if current_ac { "balanced" } else { "power-saver" };
                     let _ = std::process::Command::new("powerprofilesctl")
                         .args(["set", target_profile])
@@ -701,16 +726,6 @@ fn run_guard() {
             }
         }
     });
-    use std::io::{BufRead, BufReader};
-    use std::os::unix::net::UnixStream;
-
-    let stream = match UnixStream::connect(&socket_path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("Error al conectar con {}: {}", socket_path.display(), e);
-            std::process::exit(1);
-        }
-    };
 
     let mut is_paused = false;
     let mut last_paused_pid: Option<i32> = None;
@@ -737,24 +752,62 @@ fn run_guard() {
         }
     };
 
-    // Estado inicial
-    let initial_windows = get_active_workspace_window_count();
-    set_state(initial_windows > 0, &mut is_paused, &mut last_paused_pid);
-
-    let reader = BufReader::new(stream);
-    for line in reader.lines() {
-        let line = match line {
-            Ok(l) => l,
-            Err(_) => break,
+    let mut backoff_ms: u64 = 500;
+    while !STOP_GUARD.load(Ordering::Relaxed) {
+        let socket_path = match get_hyprland_socket2_path() {
+            Some(p) => p,
+            None => {
+                eprintln!("Esperando socket2 de Hyprland (reintento en {}ms)...", backoff_ms);
+                std::thread::sleep(Duration::from_millis(backoff_ms));
+                backoff_ms = (backoff_ms * 2).min(2000);
+                continue;
+            }
         };
-        if line.starts_with("openwindow>>")
-            || line.starts_with("closewindow>>")
-            || line.starts_with("movewindow>>")
-            || line.starts_with("workspace>>")
-            || line.starts_with("focusedmon>>")
-        {
-            let windows = get_active_workspace_window_count();
-            set_state(windows > 0, &mut is_paused, &mut last_paused_pid);
+
+        let stream = match UnixStream::connect(&socket_path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Error al conectar con {} ({}); reintento en {}ms", socket_path.display(), e, backoff_ms);
+                std::thread::sleep(Duration::from_millis(backoff_ms));
+                backoff_ms = (backoff_ms * 2).min(2000);
+                continue;
+            }
+        };
+
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        backoff_ms = 500;
+
+        let initial_windows = get_active_workspace_window_count();
+        set_state(initial_windows > 0, &mut is_paused, &mut last_paused_pid);
+
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        while !STOP_GUARD.load(Ordering::Relaxed) {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => {
+                    eprintln!("Socket2 de Hyprland cerrado (EOF); reconectando...");
+                    break;
+                }
+                Ok(_) => {
+                    if line.starts_with("openwindow>>")
+                        || line.starts_with("closewindow>>")
+                        || line.starts_with("movewindow>>")
+                        || line.starts_with("workspace>>")
+                        || line.starts_with("focusedmon>>")
+                    {
+                        let windows = get_active_workspace_window_count();
+                        set_state(windows > 0, &mut is_paused, &mut last_paused_pid);
+                    }
+                }
+                Err(ref e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
+                    continue;
+                }
+                Err(e) => {
+                    eprintln!("Error leyendo socket2 de Hyprland ({}); reconectando...", e);
+                    break;
+                }
+            }
         }
     }
 
@@ -1245,7 +1298,21 @@ fn run_install(dry_run: bool, lang: Lang) {
         }
     }
 
-    // 4. User services
+    // 4. Ensure ~/.local/bin/twili points to active executable for systemd user units
+    #[cfg(unix)]
+    if let Ok(exe) = std::env::current_exe() {
+        if let Ok(home) = std::env::var("HOME") {
+            let local_bin_dir = PathBuf::from(home).join(".local").join("bin");
+            let _ = fs::create_dir_all(&local_bin_dir);
+            let target_bin = local_bin_dir.join("twili");
+            if fs::canonicalize(&target_bin).ok() != fs::canonicalize(&exe).ok() {
+                let _ = fs::remove_file(&target_bin);
+                let _ = std::os::unix::fs::symlink(&exe, &target_bin);
+            }
+        }
+    }
+
+    // 5. User services
     println!("\x1b[1;36mHabilitando y arrancando servicios systemd de usuario...\x1b[0m");
     if let Some(services) = manifest.services.as_ref().and_then(|s| s.user.as_ref()) {
         for (svc, state) in services {
@@ -1405,5 +1472,18 @@ fn main() {
                 println!("{}", gamer::gamer_status_json());
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::should_apply_ac_power_profile;
+
+    #[test]
+    fn test_ac_transition_inhibited_when_gamer_mode_active() {
+        assert!(!should_apply_ac_power_profile(true, true));
+        assert!(!should_apply_ac_power_profile(false, true));
+        assert!(!should_apply_ac_power_profile(false, false));
+        assert!(should_apply_ac_power_profile(true, false));
     }
 }

@@ -68,3 +68,21 @@ fn test_cli_invalid_subcommand() {
         .failure()
         .stderr(predicate::str::contains("error: unrecognized subcommand"));
 }
+
+#[test]
+fn test_no_hardcoded_twili_repo_paths_in_units_and_scripts() {
+    let dirs = ["src/systemd/user", "src/hyprland/files/binds"];
+    for dir in dirs {
+        for entry in std::fs::read_dir(dir).expect("failed to read dir").flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                let content = std::fs::read_to_string(&path).expect("failed to read file");
+                assert!(
+                    !content.contains("/Twili/"),
+                    "File {} must not hardcode /Twili/ repo path",
+                    path.display()
+                );
+            }
+        }
+    }
+}
