@@ -39,3 +39,15 @@ packaging/local/
 **/demos/
 **/.git/
 
+# Shells de referencia y clones externos
+Reference/
+reference/
+twili-shell-refs/
+Brain_Shell/
+caelestia/
+caelestia-shell/
+end4-pC/
+dots-hyprland/
+noctalia-shell/
+
+
