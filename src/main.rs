@@ -9,6 +9,7 @@ mod theme;
 mod stats;
 mod wallpaper;
 mod gamer;
+mod lyrics;
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -71,6 +72,17 @@ enum Commands {
     Gamer {
         #[command(subcommand)]
         action: GamerCommands,
+    },
+    /// Fetch and cache synchronized LRC lyrics (offline-first)
+    Lyrics {
+        #[arg(long)]
+        artist: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        album: Option<String>,
+        #[arg(long)]
+        duration: Option<u64>,
     },
 }
 
@@ -1487,6 +1499,22 @@ fn main() {
                 println!("{}", gamer::gamer_status_json());
             }
         },
+        Commands::Lyrics {
+            artist,
+            title,
+            album,
+            duration,
+        } => {
+            let cache_dir = lyrics::default_cache_dir();
+            let res = lyrics::fetch_lyrics_with_cache_dir(
+                &cache_dir,
+                &artist,
+                &title,
+                album.as_deref(),
+                duration,
+            );
+            println!("{}", serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string()));
+        }
     }
 }
 
