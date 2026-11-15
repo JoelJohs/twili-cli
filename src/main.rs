@@ -733,7 +733,7 @@ fn run_guard() {
             if current_ac != last_ac {
                 last_ac = current_ac;
                 if should_apply_ac_power_profile(is_auto_power_profile_enabled(), gamer::is_gamer_mode_active()) {
-                    let target_profile = if current_ac { "balanced" } else { "power-saver" };
+                    let target_profile = if current_ac { "performance" } else { "power-saver" };
                     let _ = std::process::Command::new("powerprofilesctl")
                         .args(["set", target_profile])
                         .status();
