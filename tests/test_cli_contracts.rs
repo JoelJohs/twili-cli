@@ -61,6 +61,37 @@ fn test_cli_delta_contract() {
 }
 
 #[test]
+fn test_cli_doctor_json_contract() {
+    let mut cmd = Command::cargo_bin("twili").expect("twili binary should exist");
+    let output = cmd.args(["doctor", "--json"]).output().expect("doctor --json runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value =
+        serde_json::from_str(stdout.trim()).expect("doctor --json must emit valid JSON");
+    assert!(parsed.get("total").and_then(|v| v.as_u64()).is_some());
+    assert!(parsed.get("ok").and_then(|v| v.as_u64()).is_some());
+    assert!(parsed.get("failed").and_then(|v| v.as_u64()).is_some());
+    assert!(parsed.get("checks").and_then(|v| v.as_array()).is_some());
+}
+
+#[test]
+fn test_cli_delta_json_contract() {
+    let mut cmd = Command::cargo_bin("twili").expect("twili binary should exist");
+    cmd.args(["delta", "--json"]).assert().success();
+    let output = Command::cargo_bin("twili")
+        .unwrap()
+        .args(["delta", "--json"])
+        .output()
+        .expect("delta --json runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value =
+        serde_json::from_str(stdout.trim()).expect("delta --json must emit valid JSON");
+    assert!(parsed.get("synced_dotfiles").and_then(|v| v.as_u64()).is_some());
+    assert!(parsed.get("missing_dotfiles").and_then(|v| v.as_u64()).is_some());
+    assert!(parsed.get("divergent_dotfiles").and_then(|v| v.as_u64()).is_some());
+    assert!(parsed.get("has_changes").and_then(|v| v.as_bool()).is_some());
+}
+
+#[test]
 fn test_cli_invalid_subcommand() {
     let mut cmd = Command::cargo_bin("twili").expect("twili binary should exist");
     cmd.arg("nonexistent_subcommand")

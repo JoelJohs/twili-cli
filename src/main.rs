@@ -30,7 +30,10 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Commands {
     /// Diagnose system dependencies and desktop health
-    Doctor,
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
     /// Monitor Hyprland windows and pause wallpaper to conserve GPU/battery
     Guard,
     /// Wallpaper operations
@@ -49,7 +52,10 @@ enum Commands {
         action: ThemeCommands,
     },
     /// Inspect divergence between repo dotfiles/manifest and active system
-    Delta,
+    Delta {
+        #[arg(long)]
+        json: bool,
+    },
     /// Install and synchronize packages, dotfiles, and systemd services
     Install {
         #[arg(short, long)]
@@ -207,6 +213,7 @@ struct DotfileEntry {
     target: String,
 }
 
+#[derive(serde::Serialize)]
 struct DiagnosticCheck {
     category: &'static str,
     item: String,
@@ -253,15 +260,27 @@ fn expand_xdg_path(raw: &str) -> PathBuf {
 }
 
 fn find_manifest() -> Option<PathBuf> {
-    // shortcut: look in current dir then walk up to .git root, upgrade if twili is installed in /usr/share
-    let mut dir = std::env::current_dir().ok()?;
-    loop {
-        let candidate = dir.join("packages.toml");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        if !dir.pop() {
-            break;
+    // Look in current dir, then canonicalized executable ancestors, then /usr/share/twili.
+    for start in [
+        std::env::current_dir().ok(),
+        std::env::current_exe().ok().and_then(|p| fs::canonicalize(p).ok()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let mut dir = if start.is_file() {
+            start.parent().map(Path::to_path_buf).unwrap_or(start)
+        } else {
+            start
+        };
+        loop {
+            let candidate = dir.join("packages.toml");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            if !dir.pop() {
+                break;
+            }
         }
     }
     let system_path = PathBuf::from("/usr/share/twili/packages.toml");
@@ -347,7 +366,7 @@ fn check_symlink(target: &Path, expected_src: &Path, lang: Lang) -> (bool, Strin
     }
 }
 
-fn run_doctor(lang: Lang) {
+fn run_doctor(lang: Lang, json: bool) {
     let manifest_path = match find_manifest() {
         Some(p) => p,
         None => {
@@ -547,6 +566,22 @@ fn run_doctor(lang: Lang) {
         }
     }
 
+    if json {
+        let ok_count = checks.iter().filter(|c| c.is_ok).count();
+        let failed_count = checks.len().saturating_sub(ok_count);
+        let payload = serde_json::json!({
+            "total": checks.len(),
+            "ok": ok_count,
+            "failed": failed_count,
+            "checks": checks,
+        });
+        println!("{}", serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into()));
+        if failed_count > 0 {
+            std::process::exit(1);
+        }
+        return;
+    }
+
     // Output formatting
     let (title, col_cat, col_item, col_exp, col_act) = match lang {
         Lang::Es => ("Diagnóstico del Sistema Twili (Doctor)", "Categoría", "Componente", "Esperado", "Actual"),
@@ -707,6 +742,25 @@ pub fn should_apply_ac_power_profile(auto_enabled: bool, gamer_active: bool) -> 
     auto_enabled && !gamer_active
 }
 
+fn has_performance_profile() -> bool {
+    std::process::Command::new("powerprofilesctl")
+        .arg("list")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.contains("performance:"))
+        .unwrap_or(false)
+}
+
+pub fn target_ac_power_profile(current_ac: bool, has_performance: bool) -> (&'static str, &'static str) {
+    match (current_ac, has_performance) {
+        (true, true) => ("performance", "Turbo"),
+        (false, true) => ("balanced", "Equilibrado"),
+        (true, false) => ("balanced", "Equilibrado"),
+        (false, false) => ("power-saver", "Ahorro"),
+    }
+}
+
 fn run_guard() {
     use std::io::{BufRead, BufReader, ErrorKind};
     use std::os::unix::net::UnixStream;
@@ -732,11 +786,17 @@ fn run_guard() {
             let current_ac = is_ac_online();
             if current_ac != last_ac {
                 last_ac = current_ac;
+                let mut applied_label: Option<&str> = None;
                 if should_apply_ac_power_profile(is_auto_power_profile_enabled(), gamer::is_gamer_mode_active()) {
-                    let target_profile = if current_ac { "performance" } else { "power-saver" };
-                    let _ = std::process::Command::new("powerprofilesctl")
+                    let (target_profile, label) = target_ac_power_profile(current_ac, has_performance_profile());
+                    if std::process::Command::new("powerprofilesctl")
                         .args(["set", target_profile])
-                        .status();
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false)
+                    {
+                        applied_label = Some(label);
+                    }
                 }
 
                 // Ajustar brillo automáticamente en silencio (sin abrir el OSD lateral)
@@ -751,9 +811,12 @@ fn run_guard() {
                     ("Modo batería", "battery-good")
                 };
 
-                let _ = std::process::Command::new("notify-send")
-                    .args(["-a", "Twili", "-i", icon, "-t", "2000", "-r", "9999", title])
-                    .status();
+                let mut notify = std::process::Command::new("notify-send");
+                notify.args(["-a", "Twili", "-i", icon, "-t", "2000", "-r", "9999", title]);
+                if let Some(label) = applied_label {
+                    notify.arg(format!("Perfil activo: {}", label));
+                }
+                let _ = notify.status();
             }
         }
     });
@@ -1079,7 +1142,7 @@ fn set_battery_threshold(value: u32, lang: Lang) {
     println!("\x1b[32m✔\x1b[0m {}", ok_msg);
 }
 
-fn run_delta(lang: Lang) {
+fn run_delta(lang: Lang, json: bool) {
     let manifest_path = match find_manifest() {
         Some(p) => p,
         None => {
@@ -1163,6 +1226,29 @@ fn run_delta(lang: Lang) {
         }
     }
 
+    if json {
+        let has_changes = !missing_pacman.is_empty()
+            || !missing_aur.is_empty()
+            || !inactive_services.is_empty()
+            || !disabled_services.is_empty()
+            || !missing_dotfiles.is_empty()
+            || !divergent_dotfiles.is_empty()
+            || !missing_directories.is_empty();
+        let payload = serde_json::json!({
+            "missing_pacman": missing_pacman,
+            "missing_aur": missing_aur,
+            "inactive_services": inactive_services,
+            "disabled_services": disabled_services,
+            "synced_dotfiles": synced_dotfiles,
+            "missing_dotfiles": missing_dotfiles.len(),
+            "divergent_dotfiles": divergent_dotfiles.len(),
+            "missing_directories": missing_directories,
+            "has_changes": has_changes,
+        });
+        println!("{}", serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into()));
+        return;
+    }
+
     let (title, col_cat, col_det) = match lang {
         Lang::Es => ("Deltas de Configuración del Sistema (Delta)", "Categoría", "Detalle"),
         Lang::En => ("System Configuration Deltas (Delta)", "Category", "Detail"),
@@ -1216,7 +1302,7 @@ fn run_delta(lang: Lang) {
 fn run_install(dry_run: bool, lang: Lang) {
     if dry_run {
         println!("\x1b[33m[Modo simulación / dry-run activo]\x1b[0m");
-        run_delta(lang);
+        run_delta(lang, false);
         return;
     }
 
@@ -1387,7 +1473,7 @@ fn main() {
     let cli = Cli::parse();
     let lang = detect_language(cli.lang);
     match cli.command {
-        Commands::Doctor => run_doctor(lang),
+        Commands::Doctor { json } => run_doctor(lang, json),
         Commands::Guard => run_guard(),
         Commands::Wallpaper { action } => match action {
             WallpaperCommands::Watch => run_guard(),
@@ -1420,7 +1506,7 @@ fn main() {
             BatteryCommands::Status => show_battery_status(lang),
             BatteryCommands::Threshold { value } => set_battery_threshold(value, lang),
         },
-        Commands::Delta => run_delta(lang),
+        Commands::Delta { json } => run_delta(lang, json),
         Commands::Install { dry_run } | Commands::Update { dry_run } => run_install(dry_run, lang),
         Commands::Stats { json: _, watch } => {
             use std::io::Write;
@@ -1528,6 +1614,14 @@ mod guard_tests {
         assert!(!should_apply_ac_power_profile(false, true));
         assert!(!should_apply_ac_power_profile(false, false));
         assert!(should_apply_ac_power_profile(true, false));
+    }
+
+    #[test]
+    fn test_target_ac_power_profile() {
+        assert_eq!(super::target_ac_power_profile(true, true), ("performance", "Turbo"));
+        assert_eq!(super::target_ac_power_profile(false, true), ("balanced", "Equilibrado"));
+        assert_eq!(super::target_ac_power_profile(true, false), ("balanced", "Equilibrado"));
+        assert_eq!(super::target_ac_power_profile(false, false), ("power-saver", "Ahorro"));
     }
 
     #[test]
