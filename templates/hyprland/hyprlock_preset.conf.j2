@@ -117,17 +117,6 @@ input-field {
     valign = center
 }
 
-label {
-    monitor =
-    text = cmd[update:4000] playerctl metadata --format '󰎈 {{ "{{ artist }}" }} — {{ "{{ title }}" }}' 2>/dev/null || echo ""
-    color = $text_secondary
-    font_size = 11
-    font_family = {{ font_mono }}
-    position = 40, 32
-    halign = left
-    valign = bottom
-}
-
 {% else %}
 # Preset: notch-frame (Muesca superior reloj + tarjeta inferior avatar/contraseña + esquinas)
 shape {
@@ -192,7 +181,7 @@ image {
 
 label {
     monitor =
-    text = Welcome back, $USER
+    text = Bienvenido, $USER
     color = $text_primary
     font_size = 13
     font_family = {{ font_ui }}
@@ -232,17 +221,6 @@ label {
     position = -28, -24
     halign = right
     valign = top
-}
-
-label {
-    monitor =
-    text = cmd[update:4000] playerctl metadata --format '󰎈 {{ "{{ artist }}" }} — {{ "{{ title }}" }}' 2>/dev/null || echo ""
-    color = $text_secondary
-    font_size = 11
-    font_family = {{ font_mono }}
-    position = -28, 24
-    halign = right
-    valign = bottom
 }
 {% endif %}
 
