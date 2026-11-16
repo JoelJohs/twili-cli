@@ -628,6 +628,12 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
             let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
             PathBuf::from(home).join(".config")
         });
+    let state_home = std::env::var("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+            PathBuf::from(home).join(".local").join("state")
+        });
 
     let templates_dir = find_templates_dir();
 
@@ -677,6 +683,7 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         ("gtk4", templates_dir.join("gtk").join("colors.css.j2"), config_home.join("gtk-4.0").join("colors.css")),
         ("kvantum_conf", templates_dir.join("kvantum").join("Twili.kvconfig.j2"), config_home.join("Kvantum").join("Twili").join("Twili.kvconfig")),
         ("kvantum_svg", templates_dir.join("kvantum").join("Twili.svg.j2"), config_home.join("Kvantum").join("Twili").join("Twili.svg")),
+        ("sddm", templates_dir.join("sddm").join("theme.conf.j2"), state_home.join("twili").join("sddm_theme.conf")),
     ];
 
     let lock_wallpaper = state
@@ -728,6 +735,12 @@ pub fn reload_all_components(mode: &str) {
         .unwrap_or_else(|_| {
             let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
             PathBuf::from(home).join(".config")
+        });
+    let state_home = std::env::var("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+            PathBuf::from(home).join(".local").join("state")
         });
     let kitty_conf = config_home.join("kitty").join("colors.conf");
     if kitty_conf.is_file() {

@@ -89,6 +89,7 @@ fn test_minijinja_template_rendering_all_targets() {
         "kitty/colors.conf.j2",
         "kvantum/Twili.kvconfig.j2",
         "kvantum/Twili.svg.j2",
+        "sddm/theme.conf.j2",
     ];
 
     let mut colors_dict: HashMap<&str, &str> = HashMap::new();
