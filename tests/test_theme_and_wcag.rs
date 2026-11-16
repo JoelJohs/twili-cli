@@ -169,3 +169,46 @@ fn test_minijinja_template_rendering_all_targets() {
         }
     }
 }
+
+#[test]
+fn test_sddm_layout_preset_and_blurred_lock_wallpaper() {
+    let tmpl = std::fs::read_to_string("templates/sddm/theme.conf.j2").expect("read sddm template");
+    let env = minijinja::Environment::new();
+    let mut colors: HashMap<&str, &str> = HashMap::new();
+    for k in [
+        "background",
+        "surface_container",
+        "surface_container_high",
+        "on_surface",
+        "primary",
+        "on_surface_variant",
+        "outline_variant",
+        "error",
+    ] {
+        colors.insert(k, "#1e1e2e");
+    }
+    let rendered = env
+        .render_str(
+            &tmpl,
+            minijinja::context! {
+                colors => colors,
+                lock_preset => "side-card",
+                ui_font => "Inter",
+                mono_font => "JetBrains Mono",
+            },
+        )
+        .expect("render sddm template");
+    assert!(rendered.contains("LayoutPreset=side-card"));
+    assert!(rendered.contains("FontFamily=Inter"));
+    assert!(rendered.contains("Background=background.png"));
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src_img = tmp.path().join("wall.png");
+    let mut img = image::RgbaImage::new(64, 64);
+    for p in img.pixels_mut() {
+        *p = image::Rgba([40, 120, 200, 255]);
+    }
+    img.save(&src_img).expect("save sample png");
+    let blurred_path = twili::theme::generate_blurred_lock_wallpaper(src_img.to_str().unwrap());
+    assert!(Path::new(&blurred_path).is_file(), "blurred lock wallpaper must exist");
+}

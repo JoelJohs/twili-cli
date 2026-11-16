@@ -621,6 +621,81 @@ pub fn resolve_lock_wallpaper(wall_path: &Path) -> String {
     wall_path.to_string_lossy().into_owned()
 }
 
+pub fn generate_blurred_lock_wallpaper(src_str: &str) -> String {
+    if src_str == "screenshot" {
+        return "screenshot".to_string();
+    }
+    let src_path = Path::new(src_str);
+    if !src_path.is_file() {
+        return src_str.to_string();
+    }
+    let out_path = crate::wallpaper::get_cache_dir().join("lock_wallpaper_blurred.png");
+    if let Some(parent) = out_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(img) = image::open(src_path) {
+        let scaled = if img.width() > 1920 {
+            img.thumbnail(1920, 1080)
+        } else {
+            img
+        };
+        let blurred = image::imageops::blur(&scaled, 18.0);
+        if blurred.save(&out_path).is_ok() && out_path.is_file() {
+            return out_path.to_string_lossy().into_owned();
+        }
+    }
+    // Fallback to ffmpeg gblur if image crate fails to decode format
+    let out_str = out_path.to_string_lossy().into_owned();
+    if Command::new("ffmpeg")
+        .args(["-y", "-i", src_str, "-vf", "scale=1920:-2,gblur=sigma=18", "-frames:v", "1", &out_str])
+        .output()
+        .is_ok_and(|o| o.status.success())
+        && out_path.is_file()
+    {
+        return out_str;
+    }
+    src_str.to_string()
+}
+
+pub fn read_lock_preset() -> String {
+    let state_home = std::env::var("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+            PathBuf::from(home).join(".local").join("state")
+        });
+    let path = state_home.join("twili").join("lock_preset");
+    if let Ok(raw) = fs::read_to_string(path) {
+        let trimmed = raw.trim();
+        if matches!(trimmed, "notch-frame" | "minimal-center" | "side-card") {
+            return trimmed.to_string();
+        }
+    }
+    "notch-frame".to_string()
+}
+
+fn read_configured_fonts(config_home: &Path) -> (String, String) {
+    let cfg_path = config_home.join("twili").join("config.json");
+    if let Ok(raw) = fs::read_to_string(cfg_path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            let ui = val
+                .get("uiFontFamily")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("sans-serif")
+                .to_string();
+            let mono = val
+                .get("monoFontFamily")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("monospace")
+                .to_string();
+            return (ui, mono);
+        }
+    }
+    ("sans-serif".to_string(), "monospace".to_string())
+}
+
 pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
     let config_home = std::env::var("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -683,15 +758,19 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         ("gtk4", templates_dir.join("gtk").join("colors.css.j2"), config_home.join("gtk-4.0").join("colors.css")),
         ("kvantum_conf", templates_dir.join("kvantum").join("Twili.kvconfig.j2"), config_home.join("Kvantum").join("Twili").join("Twili.kvconfig")),
         ("kvantum_svg", templates_dir.join("kvantum").join("Twili.svg.j2"), config_home.join("Kvantum").join("Twili").join("Twili.svg")),
+        ("hyprlock_preset", templates_dir.join("hyprland").join("hyprlock_preset.conf.j2"), state_home.join("twili").join("hyprlock_preset.conf")),
         ("sddm", templates_dir.join("sddm").join("theme.conf.j2"), state_home.join("twili").join("sddm_theme.conf")),
     ];
 
-    let lock_wallpaper = state
+    let raw_lock_wallpaper = state
         .wallpaper_path
         .as_deref()
         .map(Path::new)
         .map(resolve_lock_wallpaper)
         .unwrap_or_else(|| "screenshot".to_string());
+    let lock_wallpaper = generate_blurred_lock_wallpaper(&raw_lock_wallpaper);
+    let lock_preset = read_lock_preset();
+    let (ui_font, mono_font) = read_configured_fonts(&config_home);
 
     let env = Environment::new();
     for (name, tmpl_path, out_path) in targets {
@@ -706,6 +785,9 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
             colors => colors_dict,
             terminal => terminal_palette,
             lock_wallpaper => lock_wallpaper,
+            lock_preset => lock_preset,
+            ui_font => ui_font,
+            mono_font => mono_font,
         }).map_err(|e| format!("Error renderizando {}: {}", name, e))?;
 
         if let Some(parent) = out_path.parent() {

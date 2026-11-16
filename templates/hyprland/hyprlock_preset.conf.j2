@@ -1,0 +1,256 @@
+# Twili Hyprlock Layout Preset: {{ lock_preset | default("notch-frame") }}
+{% set preset = lock_preset | default("notch-frame") %}
+{% set font_ui = ui_font | default("sans-serif") %}
+{% set font_mono = mono_font | default("monospace") %}
+
+{% if preset == "minimal-center" %}
+shape {
+    monitor =
+    size = 380, 290
+    color = $surface_bg
+    rounding = 22
+    border_size = 1
+    border_color = $surface_border
+    position = 0, 0
+    halign = center
+    valign = center
+}
+
+label {
+    monitor =
+    text = $TIME
+    color = $text_primary
+    font_size = 56
+    font_family = {{ font_ui }}
+    position = 0, 72
+    halign = center
+    valign = center
+}
+
+label {
+    monitor =
+    text = cmd[update:60000] LC_TIME=es_ES.UTF-8 date +"%A, %d de %B"
+    color = $text_secondary
+    font_size = 12
+    font_family = {{ font_ui }}
+    position = 0, 20
+    halign = center
+    valign = center
+}
+
+input-field {
+    monitor =
+    size = 280, 46
+    outline_thickness = 1
+    dots_size = 0.25
+    dots_spacing = 0.2
+    dots_center = true
+    outer_color = $surface_border
+    inner_color = $surface_bg
+    font_color = $text_primary
+    fade_on_empty = false
+    placeholder_text = <span foreground="##94a3b8">Contraseña...</span>
+    rounding = 14
+    check_color = $accent
+    fail_color = $error_color
+    fail_text = <i>Contraseña incorrecta</i>
+    capslock_color = $error_color
+    position = 0, -55
+    halign = center
+    valign = center
+}
+
+{% elif preset == "side-card" %}
+shape {
+    monitor =
+    size = 380, 100%
+    color = $surface_bg
+    rounding = 0
+    border_size = 1
+    border_color = $surface_border
+    position = 0, 0
+    halign = left
+    valign = center
+}
+
+label {
+    monitor =
+    text = $TIME
+    color = $text_primary
+    font_size = 54
+    font_family = {{ font_ui }}
+    position = 40, 140
+    halign = left
+    valign = center
+}
+
+label {
+    monitor =
+    text = cmd[update:60000] LC_TIME=es_ES.UTF-8 date +"%A, %d de %B"
+    color = $text_secondary
+    font_size = 13
+    font_family = {{ font_ui }}
+    position = 40, 82
+    halign = left
+    valign = center
+}
+
+input-field {
+    monitor =
+    size = 300, 48
+    outline_thickness = 1
+    dots_size = 0.25
+    dots_spacing = 0.2
+    dots_center = true
+    outer_color = $surface_border
+    inner_color = $surface_bg
+    font_color = $text_primary
+    fade_on_empty = false
+    placeholder_text = <span foreground="##94a3b8">Introduce tu contraseña...</span>
+    rounding = 14
+    check_color = $accent
+    fail_color = $error_color
+    fail_text = <i>Contraseña incorrecta</i>
+    capslock_color = $error_color
+    position = 40, -10
+    halign = left
+    valign = center
+}
+
+label {
+    monitor =
+    text = cmd[update:4000] playerctl metadata --format '󰎈 {{ "{{ artist }}" }} — {{ "{{ title }}" }}' 2>/dev/null || echo ""
+    color = $text_secondary
+    font_size = 11
+    font_family = {{ font_mono }}
+    position = 40, 32
+    halign = left
+    valign = bottom
+}
+
+{% else %}
+# Preset: notch-frame (Muesca superior reloj + tarjeta inferior avatar/contraseña + esquinas)
+shape {
+    monitor =
+    size = 340, 118
+    color = $surface_bg
+    rounding = 22
+    border_size = 1
+    border_color = $surface_border
+    position = 0, -18
+    halign = center
+    valign = top
+}
+
+label {
+    monitor =
+    text = $TIME
+    color = $text_primary
+    font_size = 52
+    font_family = {{ font_ui }}
+    position = 0, -30
+    halign = center
+    valign = top
+}
+
+label {
+    monitor =
+    text = cmd[update:60000] LC_TIME=es_ES.UTF-8 date +"%A, %d de %B"
+    color = $text_secondary
+    font_size = 12
+    font_family = {{ font_ui }}
+    position = 0, -102
+    halign = center
+    valign = top
+}
+
+shape {
+    monitor =
+    size = 420, 175
+    color = $surface_bg
+    rounding = 22
+    border_size = 1
+    border_color = $surface_border
+    position = 0, 26
+    halign = center
+    valign = bottom
+}
+
+image {
+    monitor =
+    path = ~/.face
+    size = 48
+    rounding = -1
+    border_size = 2
+    border_color = $accent
+    position = 0, 138
+    halign = center
+    valign = bottom
+}
+
+label {
+    monitor =
+    text = Welcome back, $USER
+    color = $text_primary
+    font_size = 13
+    font_family = {{ font_ui }}
+    position = 0, 102
+    halign = center
+    valign = bottom
+}
+
+input-field {
+    monitor =
+    size = 320, 44
+    outline_thickness = 1
+    dots_size = 0.25
+    dots_spacing = 0.2
+    dots_center = true
+    outer_color = $surface_border
+    inner_color = $surface_bg
+    font_color = $text_primary
+    fade_on_empty = false
+    placeholder_text = <span foreground="##94a3b8">Introduce tu contraseña...</span>
+    rounding = 14
+    check_color = $accent
+    fail_color = $error_color
+    fail_text = <i>Contraseña incorrecta</i>
+    capslock_color = $error_color
+    position = 0, 46
+    halign = center
+    valign = bottom
+}
+
+label {
+    monitor =
+    text = cmd[update:5000] sh -c 'cap=$(cat /sys/class/power_supply/BAT*/capacity 2>/dev/null | head -n 1); [ -n "$cap" ] && echo "󰁹 $cap%" || echo ""'
+    color = $text_secondary
+    font_size = 11
+    font_family = {{ font_mono }}
+    position = -28, -24
+    halign = right
+    valign = top
+}
+
+label {
+    monitor =
+    text = cmd[update:4000] playerctl metadata --format '󰎈 {{ "{{ artist }}" }} — {{ "{{ title }}" }}' 2>/dev/null || echo ""
+    color = $text_secondary
+    font_size = 11
+    font_family = {{ font_mono }}
+    position = -28, 24
+    halign = right
+    valign = bottom
+}
+{% endif %}
+
+label {
+    monitor =
+    text = cmd[update:250] sh -c 'caps=$(cat /sys/class/leds/*capslock*/brightness 2>/dev/null | head -n 1); [ "$caps" = "1" ] && echo "󰪛 BLOQ MAYÚS ACTIVADO" || echo ""'
+    color = $error_color
+    font_size = 11
+    font_family = {{ font_mono }}
+    position = 28, -24
+    halign = left
+    valign = top
+}

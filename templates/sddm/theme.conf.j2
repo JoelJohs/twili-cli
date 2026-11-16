@@ -1,10 +1,16 @@
 [General]
-Background={{ lock_wallpaper }}
+LayoutPreset={{ lock_preset | default("notch-frame") }}
+Background=background.png
+Avatar=avatar.png
+BackgroundColor={{ colors.background }}
+SurfaceColor={{ colors.surface_container }}
+SurfaceHighColor={{ colors.surface_container_high }}
 MainColor={{ colors.on_surface }}
 AccentColor={{ colors.primary }}
 PrimaryColor={{ colors.primary }}
 TextColor={{ colors.on_surface }}
-SurfaceColor={{ colors.surface_container }}
-SurfaceHighColor={{ colors.surface_container_high }}
+SubtextColor={{ colors.on_surface_variant }}
 BorderColor={{ colors.outline_variant }}
 ErrorColor={{ colors.error }}
+FontFamily={{ ui_font | default("sans-serif") }}
+MonoFontFamily={{ mono_font | default("monospace") }}
