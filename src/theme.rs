@@ -621,6 +621,18 @@ pub fn resolve_lock_wallpaper(wall_path: &Path) -> String {
     wall_path.to_string_lossy().into_owned()
 }
 
+pub fn apply_subtle_dither(img: &mut image::RgbaImage) {
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        let h = x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663);
+        let d0 = ((h & 0x3) as i16) - 1;
+        let d1 = (((h >> 2) & 0x3) as i16) - 1;
+        let d2 = (((h >> 4) & 0x3) as i16) - 1;
+        px[0] = (px[0] as i16 + d0).clamp(0, 255) as u8;
+        px[1] = (px[1] as i16 + d1).clamp(0, 255) as u8;
+        px[2] = (px[2] as i16 + d2).clamp(0, 255) as u8;
+    }
+}
+
 pub fn generate_blurred_to(src_str: &str, out_filename: &str) -> String {
     if src_str == "screenshot" {
         return "screenshot".to_string();
@@ -639,7 +651,8 @@ pub fn generate_blurred_to(src_str: &str, out_filename: &str) -> String {
         } else {
             img
         };
-        let blurred = image::imageops::blur(&scaled, 18.0);
+        let mut blurred = image::imageops::blur(&scaled, 18.0);
+        apply_subtle_dither(&mut blurred);
         if blurred.save(&out_path).is_ok() && out_path.is_file() {
             return out_path.to_string_lossy().into_owned();
         }
@@ -681,7 +694,7 @@ pub fn read_lock_preset() -> String {
     let path = state_home.join("twili").join("lock_preset");
     if let Ok(raw) = fs::read_to_string(path) {
         let trimmed = raw.trim();
-        if matches!(trimmed, "notch-frame" | "minimal-center" | "side-card") {
+        if matches!(trimmed, "notch-frame" | "minimal-center" | "side-card" | "caelestia-bento") {
             return trimmed.to_string();
         }
     }
@@ -1299,5 +1312,14 @@ mod tests {
                 mode
             );
         }
+    }
+
+    #[test]
+    fn test_subtle_dither_preserves_dimensions_on_dark_image() {
+        let mut img = image::RgbaImage::from_pixel(32, 24, image::Rgba([14, 16, 22, 255]));
+        apply_subtle_dither(&mut img);
+        assert_eq!(img.dimensions(), (32, 24));
+        assert!(img.pixels().all(|p| p[3] == 255));
+        assert!(img.pixels().any(|p| p[0] != 14 || p[1] != 16 || p[2] != 22));
     }
 }
