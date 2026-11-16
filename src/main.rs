@@ -761,6 +761,24 @@ pub fn target_ac_power_profile(current_ac: bool, has_performance: bool) -> (&'st
     }
 }
 
+pub fn target_blur_passes(current_ac: bool, ac_passes: u32) -> u32 {
+    if current_ac { ac_passes.max(1) } else { 1 }
+}
+
+fn read_configured_blur_passes() -> u32 {
+    let path = expand_xdg_path("$XDG_STATE_HOME/twili/hypr_overrides.conf");
+    if let Ok(content) = fs::read_to_string(path) {
+        for line in content.lines() {
+            if let Some(val) = line.trim().strip_prefix("decoration:blur:passes") {
+                if let Some(num) = val.trim().strip_prefix('=').and_then(|s| s.trim().parse::<u32>().ok()) {
+                    return num.max(1);
+                }
+            }
+        }
+    }
+    2
+}
+
 fn run_guard() {
     use std::io::{BufRead, BufReader, ErrorKind};
     use std::os::unix::net::UnixStream;
@@ -797,6 +815,10 @@ fn run_guard() {
                     {
                         applied_label = Some(label);
                     }
+                    let blur_passes = target_blur_passes(current_ac, read_configured_blur_passes());
+                    let _ = std::process::Command::new("hyprctl")
+                        .args(["keyword", "decoration:blur:passes", &blur_passes.to_string()])
+                        .status();
                 }
 
                 // Ajustar brillo automáticamente en silencio (sin abrir el OSD lateral)
@@ -1622,6 +1644,14 @@ mod guard_tests {
         assert_eq!(super::target_ac_power_profile(false, true), ("balanced", "Equilibrado"));
         assert_eq!(super::target_ac_power_profile(true, false), ("balanced", "Equilibrado"));
         assert_eq!(super::target_ac_power_profile(false, false), ("power-saver", "Ahorro"));
+    }
+
+    #[test]
+    fn test_target_blur_passes_ac_and_battery() {
+        assert_eq!(super::target_blur_passes(false, 3), 1);
+        assert_eq!(super::target_blur_passes(true, 3), 3);
+        assert_eq!(super::target_blur_passes(true, 0), 1);
+        assert!(!should_apply_ac_power_profile(true, true));
     }
 
     #[test]
