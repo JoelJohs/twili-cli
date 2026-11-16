@@ -143,6 +143,27 @@ pub enum WallpaperCommands {
         #[arg(short, long)]
         scheme: Option<String>,
     },
+    /// Search wallpapers on Wallhaven public API
+    Search {
+        /// Search query
+        #[arg(long)]
+        query: String,
+        /// Wallhaven categories mask (general/anime/people)
+        #[arg(long, default_value = "111")]
+        category: String,
+        /// Wallhaven purity mask (sfw)
+        #[arg(long, default_value = "100")]
+        purity: String,
+    },
+    /// Download a Wallhaven wallpaper and index it
+    Download {
+        /// Direct HTTPS image URL
+        #[arg(long)]
+        url: String,
+        /// Wallhaven wallpaper ID
+        #[arg(long)]
+        id: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1519,6 +1540,18 @@ fn main() {
             }
             WallpaperCommands::Set { path, mode, scheme } => {
                 if let Err(e) = wallpaper::set_wallpaper(&path, &mode, scheme.as_deref()) {
+                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                    std::process::exit(1);
+                }
+            }
+            WallpaperCommands::Search { query, category, purity } => {
+                if let Err(e) = wallpaper::search_wallhaven(&query, &category, &purity) {
+                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                    std::process::exit(1);
+                }
+            }
+            WallpaperCommands::Download { url, id } => {
+                if let Err(e) = wallpaper::download_wallhaven(&url, &id) {
                     eprintln!("\x1b[31mError:\x1b[0m {}", e);
                     std::process::exit(1);
                 }

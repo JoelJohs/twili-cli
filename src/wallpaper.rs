@@ -1011,3 +1011,157 @@ pub fn ingest_wallpapers(
 
     Ok(summary)
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WallhavenItem {
+    pub id: String,
+    pub thumb_url: String,
+    pub full_url: String,
+    pub resolution: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct WallhavenApiResponse {
+    data: Vec<WallhavenApiEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WallhavenApiEntry {
+    id: String,
+    path: String,
+    resolution: String,
+    thumbs: WallhavenThumbs,
+}
+
+#[derive(Debug, Deserialize)]
+struct WallhavenThumbs {
+    #[serde(default)]
+    large: String,
+    #[serde(default)]
+    small: String,
+}
+
+pub fn parse_wallhaven_search_json(raw: &str) -> Result<Vec<WallhavenItem>, String> {
+    let parsed: WallhavenApiResponse =
+        serde_json::from_str(raw).map_err(|e| format!("JSON Wallhaven inválido: {}", e))?;
+    Ok(parsed
+        .data
+        .into_iter()
+        .map(|e| WallhavenItem {
+            id: e.id,
+            thumb_url: if !e.thumbs.large.is_empty() {
+                e.thumbs.large
+            } else {
+                e.thumbs.small
+            },
+            full_url: e.path,
+            resolution: e.resolution,
+        })
+        .collect())
+}
+
+pub fn wallhaven_dest_path(id: &str, url: &str) -> Result<PathBuf, String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("ID de Wallhaven inválido".to_string());
+    }
+    let clean_url = url.split('?').next().unwrap_or(url);
+    let ext = Path::new(clean_url)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_lowercase())
+        .filter(|s| matches!(s.as_str(), "jpg" | "jpeg" | "png" | "webp"))
+        .unwrap_or_else(|| "jpg".to_string());
+    Ok(get_default_wallpapers_dir().join(format!("wallhaven_{}.{}", id, ext)))
+}
+
+pub fn search_wallhaven(query: &str, category: &str, purity: &str) -> Result<(), String> {
+    let encoded_q: String = query
+        .trim()
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+            b' ' => "+".to_string(),
+            _ => format!("%{:02X}", b),
+        })
+        .collect();
+    let api_url = format!(
+        "https://wallhaven.cc/api/v1/search?q={}&categories={}&purity={}&sorting=relevance",
+        encoded_q, category, purity
+    );
+    let out = Command::new("curl")
+        .args(["-sS", "--fail", "--max-time", "5", "-A", "Twili/1.1", &api_url])
+        .output()
+        .map_err(|e| format!("No se pudo ejecutar curl: {}", e))?;
+    if !out.status.success() {
+        return Err(format!("Wallhaven API falló ({})", out.status));
+    }
+    let raw = String::from_utf8(out.stdout).map_err(|e| e.to_string())?;
+    let items = parse_wallhaven_search_json(&raw)?;
+    println!(
+        "{}",
+        serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string())
+    );
+    Ok(())
+}
+
+pub fn download_wallhaven(url: &str, id: &str) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("URL de descarga debe usar https://".to_string());
+    }
+    let dest = wallhaven_dest_path(id, url)?;
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let out = Command::new("curl")
+        .args([
+            "-sS",
+            "--fail",
+            "--max-time",
+            "20",
+            "-A",
+            "Twili/1.1",
+            "-o",
+            dest.to_str().ok_or("Ruta inválida")?,
+            url,
+        ])
+        .output()
+        .map_err(|e| format!("No se pudo ejecutar curl: {}", e))?;
+    if !out.status.success() {
+        return Err(format!("Descarga Wallhaven falló ({})", out.status));
+    }
+    scan_wallpapers(None)?;
+    println!("{}", dest.display());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_wallhaven_search_json, wallhaven_dest_path};
+
+    #[test]
+    fn test_parse_wallhaven_search_json() {
+        let sample = r#"{
+            "data": [
+                {
+                    "id": "ab12cd",
+                    "path": "https://w.wallhaven.cc/full/ab/wallhaven-ab12cd.png",
+                    "resolution": "1920x1080",
+                    "thumbs": { "large": "https://th.wallhaven.cc/lg/ab/ab12cd.jpg", "small": "" }
+                }
+            ]
+        }"#;
+        let items = parse_wallhaven_search_json(sample).expect("parse ok");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "ab12cd");
+        assert_eq!(items[0].resolution, "1920x1080");
+        assert_eq!(items[0].thumb_url, "https://th.wallhaven.cc/lg/ab/ab12cd.jpg");
+    }
+
+    #[test]
+    fn test_wallhaven_dest_path_validation() {
+        let p = wallhaven_dest_path("ab12cd", "https://w.wallhaven.cc/full/ab/wallhaven-ab12cd.png?x=1").unwrap();
+        assert_eq!(p.file_name().and_then(|n| n.to_str()), Some("wallhaven_ab12cd.png"));
+        assert_eq!(p.parent(), Some(super::get_default_wallpapers_dir().as_path()));
+        assert!(wallhaven_dest_path("../evil", "https://example.com/a.jpg").is_err());
+    }
+}
