@@ -621,7 +621,7 @@ pub fn resolve_lock_wallpaper(wall_path: &Path) -> String {
     wall_path.to_string_lossy().into_owned()
 }
 
-pub fn generate_blurred_lock_wallpaper(src_str: &str) -> String {
+pub fn generate_blurred_to(src_str: &str, out_filename: &str) -> String {
     if src_str == "screenshot" {
         return "screenshot".to_string();
     }
@@ -629,7 +629,7 @@ pub fn generate_blurred_lock_wallpaper(src_str: &str) -> String {
     if !src_path.is_file() {
         return src_str.to_string();
     }
-    let out_path = crate::wallpaper::get_cache_dir().join("lock_wallpaper_blurred.png");
+    let out_path = crate::wallpaper::get_cache_dir().join(out_filename);
     if let Some(parent) = out_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -644,7 +644,6 @@ pub fn generate_blurred_lock_wallpaper(src_str: &str) -> String {
             return out_path.to_string_lossy().into_owned();
         }
     }
-    // Fallback to ffmpeg gblur if image crate fails to decode format
     let out_str = out_path.to_string_lossy().into_owned();
     if Command::new("ffmpeg")
         .args(["-y", "-i", src_str, "-vf", "scale=1920:-2,gblur=sigma=18", "-frames:v", "1", &out_str])
@@ -655,6 +654,21 @@ pub fn generate_blurred_lock_wallpaper(src_str: &str) -> String {
         return out_str;
     }
     src_str.to_string()
+}
+
+pub fn generate_blurred_lock_wallpaper(src_str: &str) -> String {
+    generate_blurred_to(src_str, "lock_wallpaper_blurred.png")
+}
+
+pub fn read_sddm_wallpaper_path(state_home: &Path) -> Option<PathBuf> {
+    let p = state_home.join("twili").join("sddm_wallpaper_path");
+    let raw = fs::read_to_string(p).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cand = PathBuf::from(trimmed);
+    if cand.is_file() { Some(cand) } else { None }
 }
 
 pub fn read_lock_preset() -> String {
@@ -769,8 +783,28 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         .map(resolve_lock_wallpaper)
         .unwrap_or_else(|| "screenshot".to_string());
     let lock_wallpaper = generate_blurred_lock_wallpaper(&raw_lock_wallpaper);
+    let sddm_src_path = read_sddm_wallpaper_path(&state_home)
+        .or_else(|| state.wallpaper_path.as_deref().map(PathBuf::from));
+    let sddm_ext = sddm_src_path
+        .as_deref()
+        .and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+    let sddm_is_video = matches!(sddm_ext.as_str(), "mp4" | "webm" | "mkv");
+    let sddm_background = if sddm_is_video {
+        format!("background.{}", sddm_ext)
+    } else {
+        "background.png".to_string()
+    };
+    if let Some(ref sp) = sddm_src_path {
+        let resolved_sddm_img = resolve_lock_wallpaper(sp);
+        let _ = generate_blurred_to(&resolved_sddm_img, "sddm_wallpaper_blurred.png");
+    }
     let lock_preset = read_lock_preset();
     let (ui_font, mono_font) = read_configured_fonts(&config_home);
+    let home_dir = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    let has_face = PathBuf::from(&home_dir).join(".face").is_file();
 
     let env = Environment::new();
     for (name, tmpl_path, out_path) in targets {
@@ -785,9 +819,11 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
             colors => colors_dict,
             terminal => terminal_palette,
             lock_wallpaper => lock_wallpaper,
+            sddm_background => sddm_background,
             lock_preset => lock_preset,
             ui_font => ui_font,
             mono_font => mono_font,
+            has_face => has_face,
         }).map_err(|e| format!("Error renderizando {}: {}", name, e))?;
 
         if let Some(parent) = out_path.parent() {
@@ -817,12 +853,6 @@ pub fn reload_all_components(mode: &str) {
         .unwrap_or_else(|_| {
             let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
             PathBuf::from(home).join(".config")
-        });
-    let state_home = std::env::var("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-            PathBuf::from(home).join(".local").join("state")
         });
     let kitty_conf = config_home.join("kitty").join("colors.conf");
     if kitty_conf.is_file() {

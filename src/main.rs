@@ -1596,6 +1596,18 @@ fn main() {
                 }
             },
             ThemeCommands::Apply { wallpaper, mode, scheme } => {
+                if wallpaper.is_none() && scheme.is_none() && mode == "smart" {
+                    if let Some(state) = theme::load_theme_state() {
+                        match theme::render_all_templates(&state) {
+                            Ok(()) => println!("\x1b[32m✔\x1b[0m Plantillas de tema y lockscreen/SDDM actualizadas."),
+                            Err(e) => {
+                                eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                                std::process::exit(1);
+                            }
+                        }
+                        return;
+                    }
+                }
                 let wall_path = wallpaper.or_else(|| {
                     theme::load_theme_state().and_then(|s| s.wallpaper_path.map(PathBuf::from))
                 });

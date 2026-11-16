@@ -1,6 +1,7 @@
 [General]
 LayoutPreset={{ lock_preset | default("notch-frame") }}
-Background=background.png
+Background={{ sddm_background | default("background.png") }}
+BackgroundFallback=background.png
 Avatar=avatar.png
 BackgroundColor={{ colors.background }}
 SurfaceColor={{ colors.surface_container }}
