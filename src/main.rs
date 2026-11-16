@@ -389,6 +389,20 @@ fn check_symlink(target: &Path, expected_src: &Path, lang: Lang) -> (bool, Strin
     }
 }
 
+pub fn check_wifi_powersave_conf(path: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    raw.lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with(';'))
+        .any(|l| {
+            l.split_once('=')
+                .map(|(k, v)| k.trim() == "wifi.powersave" && v.trim() == "2")
+                .unwrap_or(false)
+        })
+}
+
 fn run_doctor(lang: Lang, json: bool) {
     let manifest_path = match find_manifest() {
         Some(p) => p,
@@ -564,6 +578,30 @@ fn run_doctor(lang: Lang, json: bool) {
                 Lang::Es => Some("Asegúrate de que Btrfs esté montado y /.snapshots exista".into()),
                 Lang::En => Some("Ensure Btrfs is mounted and /.snapshots exists".into()),
             }
+        },
+    });
+
+    // 5b. NetworkManager Wi-Fi powersave
+    let nm_conf = Path::new("/etc/NetworkManager/conf.d/wifi-powersave-off.conf");
+    let wifi_ok = check_wifi_powersave_conf(nm_conf);
+    checks.push(DiagnosticCheck {
+        category: "network",
+        item: "wifi_powersave".into(),
+        expected: "wifi.powersave = 2".into(),
+        actual: if wifi_ok { "wifi.powersave = 2".into() } else { "default / missing".into() },
+        is_ok: wifi_ok,
+        detail: if wifi_ok {
+            "OK".into()
+        } else {
+            match lang {
+                Lang::Es => "Falta /etc/NetworkManager/conf.d/wifi-powersave-off.conf (puede causar microcortes Wi-Fi)".into(),
+                Lang::En => "Missing /etc/NetworkManager/conf.d/wifi-powersave-off.conf (may cause Wi-Fi micro-drops)".into(),
+            }
+        },
+        remediation: if wifi_ok {
+            None
+        } else {
+            Some("sudo install -Dm0644 src/networkmanager/wifi-powersave-off.conf /etc/NetworkManager/conf.d/wifi-powersave-off.conf && sudo nmcli general reload".into())
         },
     });
 
@@ -1734,5 +1772,25 @@ mod guard_tests {
         let p = super::expand_xdg_path("$XDG_CACHE_HOME/twili");
         assert!(p.to_string_lossy().ends_with("/twili"));
         assert!(!p.to_string_lossy().contains("$XDG_CACHE_HOME"));
+    }
+
+    #[test]
+    fn test_check_wifi_powersave_conf_and_glyphs_json() {
+        let tmp = std::env::temp_dir().join(format!("twili_wifi_ps_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let ok_file = tmp.join("ok.conf");
+        let bad_file = tmp.join("bad.conf");
+        std::fs::write(&ok_file, "[connection]\nwifi.powersave = 2\n").unwrap();
+        std::fs::write(&bad_file, "[connection]\nwifi.powersave = 3\n").unwrap();
+        assert!(super::check_wifi_powersave_conf(&ok_file));
+        assert!(!super::check_wifi_powersave_conf(&bad_file));
+        assert!(!super::check_wifi_powersave_conf(&tmp.join("missing.conf")));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let glyphs_raw = std::fs::read_to_string("src/quickshell/files/data/glyphs.json").unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&glyphs_raw).unwrap();
+        let cats = parsed["categories"].as_array().unwrap();
+        assert!(cats.len() >= 5);
+        assert!(cats.iter().all(|c| !c["items"].as_array().unwrap().is_empty()));
     }
 }
