@@ -195,6 +195,8 @@ enum ThemeCommands {
         mode: String,
         #[arg(short, long)]
         scheme: Option<String>,
+        #[arg(long, default_value_t = false)]
+        no_wallpaper: bool,
     },
 }
 
@@ -1595,11 +1597,34 @@ fn main() {
                     std::process::exit(1);
                 }
             },
-            ThemeCommands::Apply { wallpaper, mode, scheme } => {
+            ThemeCommands::Apply { wallpaper, mode, scheme, no_wallpaper } => {
+                let scheme_is_color_mode = matches!(
+                    scheme.as_deref().map(|s| s.trim().to_lowercase()).as_deref(),
+                    Some("dark" | "light" | "auto")
+                );
+                if no_wallpaper || (wallpaper.is_none() && scheme_is_color_mode) {
+                    let target_mode = if scheme_is_color_mode {
+                        scheme.as_deref().unwrap()
+                    } else {
+                        &mode
+                    };
+                    match theme::set_theme_mode(target_mode) {
+                        Ok(state) => println!("\x1b[32m✔\x1b[0m Tema actualizado (Modo: {}, Override: {})", state.mode, state.mode_override),
+                        Err(e) => {
+                            eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                            std::process::exit(1);
+                        }
+                    }
+                    return;
+                }
                 if wallpaper.is_none() && scheme.is_none() && mode == "smart" {
                     if let Some(state) = theme::load_theme_state() {
+                        let _lock = theme::acquire_theme_lock();
                         match theme::render_all_templates(&state) {
-                            Ok(()) => println!("\x1b[32m✔\x1b[0m Plantillas de tema y lockscreen/SDDM actualizadas."),
+                            Ok(()) => {
+                                theme::reload_all_components(&state.mode);
+                                println!("\x1b[32m✔\x1b[0m Plantillas de tema y lockscreen/SDDM actualizadas.");
+                            }
                             Err(e) => {
                                 eprintln!("\x1b[31mError:\x1b[0m {}", e);
                                 std::process::exit(1);
@@ -1608,12 +1633,17 @@ fn main() {
                         return;
                     }
                 }
+                let (effective_mode, matugen_scheme) = if scheme_is_color_mode {
+                    (scheme.clone().unwrap(), None)
+                } else {
+                    (mode.clone(), scheme.clone())
+                };
                 let wall_path = wallpaper.or_else(|| {
                     theme::load_theme_state().and_then(|s| s.wallpaper_path.map(PathBuf::from))
                 });
                 match wall_path {
-                    Some(p) if p.is_file() => match theme::apply_theme_from_wallpaper(&p, &mode, scheme.as_deref()) {
-                        Ok(state) => println!("\x1b[32m✔\x1b[0m Tema aplicado desde wallpaper: {} (Modo: {}, Esquema: {})", p.display(), state.mode, scheme.unwrap_or("scheme-tonal-spot".into())),
+                    Some(p) if p.is_file() => match theme::apply_theme_from_wallpaper(&p, &effective_mode, matugen_scheme.as_deref()) {
+                        Ok(state) => println!("\x1b[32m✔\x1b[0m Tema aplicado desde wallpaper: {} (Modo: {}, Esquema: {})", p.display(), state.mode, matugen_scheme.unwrap_or("scheme-tonal-spot".into())),
                         Err(e) => {
                             eprintln!("\x1b[31mError:\x1b[0m {}", e);
                             std::process::exit(1);

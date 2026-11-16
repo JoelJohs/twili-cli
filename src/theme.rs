@@ -1,7 +1,8 @@
 use minijinja::{context, Environment};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -32,16 +33,72 @@ pub fn load_theme_state() -> Option<ThemeState> {
     serde_json::from_str(&content).ok()
 }
 
-pub fn save_theme_state(state: &ThemeState) -> Result<(), String> {
-    let dir = get_state_dir();
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let target = dir.join("current.json");
-    let tmp = dir.join(format!("current.json.tmp.{}", std::process::id()));
-
-    let json = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
-    fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+pub fn atomic_write(target: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let fname = target.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = target.with_file_name(format!(".{}.tmp.{}", fname, std::process::id()));
+    fs::write(&tmp, content).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, target).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+pub struct ThemeLockGuard {
+    _file: File,
+}
+
+impl Drop for ThemeLockGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::flock(self._file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+pub fn acquire_theme_lock() -> Option<ThemeLockGuard> {
+    let lock_path = std::env::var("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| get_state_dir())
+        .join("twili_theme.lock");
+    if let Some(p) = lock_path.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+    let file = File::options().create(true).read(true).write(true).open(&lock_path).ok()?;
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+    if rc == 0 {
+        Some(ThemeLockGuard { _file: file })
+    } else {
+        None
+    }
+}
+
+fn color_scheme_path() -> PathBuf {
+    get_state_dir().parent().unwrap_or(&get_state_dir()).join("color_scheme")
+}
+
+pub fn read_color_scheme() -> String {
+    if let Ok(raw) = fs::read_to_string(color_scheme_path()) {
+        let t = raw.trim().to_lowercase();
+        if matches!(t.as_str(), "dark" | "light" | "auto") {
+            return t;
+        }
+    }
+    "auto".to_string()
+}
+
+pub fn save_color_scheme(scheme: &str) -> Result<(), String> {
+    let clean = scheme.trim().to_lowercase();
+    if !matches!(clean.as_str(), "dark" | "light" | "auto") {
+        return Err(format!("Esquema inválido '{}'", scheme));
+    }
+    atomic_write(&color_scheme_path(), &clean)
+}
+
+pub fn save_theme_state(state: &ThemeState) -> Result<(), String> {
+    let target = get_state_dir().join("current.json");
+    let json = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
+    atomic_write(&target, &json)
 }
 
 pub fn hex_to_rgb(hex: &str) -> (f64, f64, f64) {
@@ -839,19 +896,13 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
             has_face => has_face,
         }).map_err(|e| format!("Error renderizando {}: {}", name, e))?;
 
-        if let Some(parent) = out_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        fs::write(&out_path, rendered)
+        atomic_write(&out_path, &rendered)
             .map_err(|e| format!("Error escribiendo {}: {}", out_path.display(), e))?;
     }
 
     // Asegurar kvantum.kvconfig con theme=Twili
     let kvantum_general = config_home.join("Kvantum").join("kvantum.kvconfig");
-    if let Some(p) = kvantum_general.parent() {
-        let _ = fs::create_dir_all(p);
-    }
-    let _ = fs::write(kvantum_general, "[General]\ntheme=Twili\n");
+    let _ = atomic_write(&kvantum_general, "[General]\ntheme=Twili\n");
 
     Ok(())
 }
@@ -860,7 +911,7 @@ pub fn reload_all_components(mode: &str) {
     // 1. Hyprland
     let _ = Command::new("hyprctl").arg("reload").output();
 
-    // 2. Kitty
+    // 2. Kitty (socket + SIGUSR1 para recarga instantánea en vivo)
     let config_home = std::env::var("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
@@ -870,15 +921,29 @@ pub fn reload_all_components(mode: &str) {
     let kitty_conf = config_home.join("kitty").join("colors.conf");
     if kitty_conf.is_file() {
         let _ = Command::new("kitty")
-            .args(["@", "set-colors", "--all", kitty_conf.to_str().unwrap()])
+            .args(["@", "--to", "unix:@mykitty", "set-colors", "--all", "--configured", kitty_conf.to_str().unwrap()])
             .output();
     }
+    let _ = Command::new("pkill").args(["-USR1", "-x", "kitty"]).output();
 
-    // 3. GTK
+    // 3. GTK / xdg-desktop-portal / Navegadores (Firefox, Chromium, Electron)
     let gsettings_val = if mode == "dark" { "prefer-dark" } else { "prefer-light" };
     let _ = Command::new("gsettings")
         .args(["set", "org.gnome.desktop.interface", "color-scheme", gsettings_val])
         .output();
+    if let Ok(out) = Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "gtk-theme"])
+        .output()
+    {
+        if out.status.success() {
+            let cur = String::from_utf8_lossy(&out.stdout).trim().trim_matches('\'').to_string();
+            if !cur.is_empty() {
+                let _ = Command::new("gsettings")
+                    .args(["set", "org.gnome.desktop.interface", "gtk-theme", &cur])
+                    .output();
+            }
+        }
+    }
 
     // 4. Fish
     let fish_conf = config_home.join("fish").join("colors.fish");
@@ -929,24 +994,23 @@ pub fn apply_theme_from_wallpaper(
     mode_arg: &str,
     scheme_type: Option<&str>,
 ) -> Result<ThemeState, String> {
+    let _lock = acquire_theme_lock();
+    apply_theme_from_wallpaper_inner(wall_path, mode_arg, scheme_type)
+}
+
+fn apply_theme_from_wallpaper_inner(
+    wall_path: &Path,
+    mode_arg: &str,
+    scheme_type: Option<&str>,
+) -> Result<ThemeState, String> {
     let current_state = load_theme_state();
 
-    // Inhibit redundant background apply (e.g. from skwd generic postProcessing)
-    if (mode_arg == "smart" || mode_arg == "auto") && scheme_type.is_none() {
-        if let Some(ref state) = current_state {
-            if let Some(ref wp) = state.wallpaper_path {
-                if Path::new(wp) == wall_path {
-                    eprintln!("Inhibiendo llamada redundante de post-procesado para '{}'", wall_path.display());
-                    return Ok(state.clone());
-                }
-            }
-        }
-    }
-
+    let saved_scheme = read_color_scheme();
     let mode_override = current_state
         .as_ref()
         .map(|s| s.mode_override.clone())
-        .unwrap_or_else(|| "auto".into());
+        .filter(|m| m == "dark" || m == "light")
+        .unwrap_or_else(|| saved_scheme.clone());
 
     let req_mode = if mode_arg == "dark" || mode_arg == "light" {
         mode_arg
@@ -955,6 +1019,18 @@ pub fn apply_theme_from_wallpaper(
     } else {
         "dark"
     };
+
+    // Inhibit redundant background apply only when wallpaper AND effective mode match
+    if (mode_arg == "smart" || mode_arg == "auto") && scheme_type.is_none() {
+        if let Some(ref state) = current_state {
+            if let Some(ref wp) = state.wallpaper_path {
+                if Path::new(wp) == wall_path && state.mode == req_mode {
+                    eprintln!("Inhibiendo llamada redundante de post-procesado para '{}'", wall_path.display());
+                    return Ok(state.clone());
+                }
+            }
+        }
+    }
 
     let target_img = extract_thumbnail_if_animated(wall_path);
     let mut args = vec![
@@ -1003,6 +1079,7 @@ pub fn apply_theme_from_wallpaper(
     };
 
     let new_mode_override = if mode_arg == "dark" || mode_arg == "light" {
+        let _ = save_color_scheme(mode_arg);
         mode_arg.to_string()
     } else {
         mode_override
@@ -1026,6 +1103,11 @@ pub fn apply_theme_from_wallpaper(
 }
 
 pub fn apply_preset(name: &str) -> Result<ThemeState, String> {
+    let _lock = acquire_theme_lock();
+    apply_preset_with_mode(name, None)
+}
+
+fn apply_preset_with_mode(name: &str, mode_override: Option<&str>) -> Result<ThemeState, String> {
     let clean = name.to_lowercase().trim().to_string();
     if clean == "auto" {
         let state = load_theme_state();
@@ -1033,14 +1115,15 @@ pub fn apply_preset(name: &str) -> Result<ThemeState, String> {
             if let Some(wp) = s.wallpaper_path {
                 let p = PathBuf::from(wp);
                 if p.is_file() {
-                    return apply_theme_from_wallpaper(&p, "smart", None);
+                    let m = mode_override.unwrap_or("smart");
+                    return apply_theme_from_wallpaper_inner(&p, m, None);
                 }
             }
         }
         return Err("No hay wallpaper previo para aplicar preset auto".into());
     }
 
-    let (seed_color, mode, scheme_type) = match clean.as_str() {
+    let (seed_color, default_mode, scheme_type) = match clean.as_str() {
         "dark" => ("#7b5ba6", "dark", "scheme-tonal-spot"),
         "light" => ("#6750a4", "light", "scheme-tonal-spot"),
         "pastel" => ("#c8a8e0", "dark", "scheme-fruit-salad"),
@@ -1051,6 +1134,12 @@ pub fn apply_preset(name: &str) -> Result<ThemeState, String> {
         "dracula" => ("#bd93f9", "dark", "scheme-vibrant"),
         "gruvbox" => ("#fabd2f", "dark", "scheme-tonal-spot"),
         _ => return Err(format!("Preset desconocido: '{}'", clean)),
+    };
+
+    let mode = match mode_override {
+        Some("dark") => "dark",
+        Some("light") => "light",
+        _ => default_mode,
     };
 
     let output = Command::new("matugen")
@@ -1099,7 +1188,7 @@ pub fn apply_preset(name: &str) -> Result<ThemeState, String> {
     let new_state = ThemeState {
         version: 1,
         mode: resolved_mode,
-        mode_override: "auto".into(),
+        mode_override: mode_override.unwrap_or("auto").to_string(),
         preset: clean,
         wallpaper_path: wp,
         timestamp: now_str,
@@ -1118,6 +1207,8 @@ pub fn set_theme_mode(mode: &str) -> Result<ThemeState, String> {
     if clean != "dark" && clean != "light" && clean != "auto" {
         return Err(format!("Modo inválido '{}'. Debe ser 'dark', 'light' o 'auto'.", mode));
     }
+    let _lock = acquire_theme_lock();
+    let _ = save_color_scheme(&clean);
 
     let mut state = match load_theme_state() {
         Some(s) => s,
@@ -1136,17 +1227,17 @@ pub fn set_theme_mode(mode: &str) -> Result<ThemeState, String> {
     save_theme_state(&state)?;
 
     if state.preset != "auto" {
-        return apply_preset(&state.preset);
+        return apply_preset_with_mode(&state.preset, Some(&clean));
     }
 
     if let Some(wp) = &state.wallpaper_path {
         let p = PathBuf::from(wp);
         if p.is_file() {
-            return apply_theme_from_wallpaper(&p, &clean, None);
+            return apply_theme_from_wallpaper_inner(&p, &clean, None);
         }
     }
 
-    Ok(state)
+    apply_preset_with_mode(if clean == "light" { "light" } else { "dark" }, Some(&clean))
 }
 
 #[cfg(test)]
@@ -1321,5 +1412,16 @@ mod tests {
         assert_eq!(img.dimensions(), (32, 24));
         assert!(img.pixels().all(|p| p[3] == 255));
         assert!(img.pixels().any(|p| p[0] != 14 || p[1] != 16 || p[2] != 22));
+    }
+
+    #[test]
+    fn test_atomic_write_and_color_scheme_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!("twili_atomic_test_{}", std::process::id()));
+        let target = tmp.join("state").join("color_scheme");
+        atomic_write(&target, "light").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "light");
+        atomic_write(&target, "dark").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "dark");
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
