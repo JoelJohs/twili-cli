@@ -10,6 +10,7 @@ mod stats;
 mod wallpaper;
 mod gamer;
 mod lyrics;
+mod update;
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -61,10 +62,14 @@ enum Commands {
         #[arg(short, long)]
         dry_run: bool,
     },
-    /// Alias for install/sync
+    /// Synchronize twili-cli, twili-dots, and twili shell from remote repositories
     Update {
         #[arg(short, long)]
         dry_run: bool,
+        #[arg(short, long)]
+        force: bool,
+        #[arg(long, hide = true)]
+        skip_cli_self_update: bool,
     },
     /// Collect instant hardware telemetry in JSON format
     Stats {
@@ -1602,7 +1607,17 @@ fn main() {
             BatteryCommands::Threshold { value } => set_battery_threshold(value, lang),
         },
         Commands::Delta { json } => run_delta(lang, json),
-        Commands::Install { dry_run } | Commands::Update { dry_run } => run_install(dry_run, lang),
+        Commands::Install { dry_run } => run_install(dry_run, lang),
+        Commands::Update {
+            dry_run,
+            force,
+            skip_cli_self_update,
+        } => {
+            if let Err(e) = update::run_update(dry_run, force, skip_cli_self_update) {
+                eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                std::process::exit(1);
+            }
+        }
         Commands::Stats { json: _, watch } => {
             use std::io::Write;
             if let Some(sec) = watch {

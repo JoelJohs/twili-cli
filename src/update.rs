@@ -1,0 +1,433 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::theme::{atomic_write_bytes, get_state_dir};
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct SyncState {
+    pub cli_rev: Option<String>,
+    pub dots_rev: Option<String>,
+    pub shell_rev: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ManifestFile {
+    #[serde(default)]
+    dotfiles: BTreeMap<String, DotfileEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DotfileEntry {
+    source: String,
+    target: String,
+    mode: Option<String>,
+    #[serde(default)]
+    privileged: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct DeployReport {
+    pub updated: Vec<PathBuf>,
+    pub conflicts_twili_new: Vec<PathBuf>,
+    pub privileged_pending: Vec<String>,
+    pub changed_sources: Vec<String>,
+}
+
+pub fn expand_target_path(raw: &str) -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let xdg_config = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{home}/.config"));
+    let xdg_data = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{home}/.local/share"));
+    let xdg_state = std::env::var("XDG_STATE_HOME").unwrap_or_else(|_| format!("{home}/.local/state"));
+    let xdg_cache = std::env::var("XDG_CACHE_HOME").unwrap_or_else(|_| format!("{home}/.cache"));
+
+    let expanded = raw
+        .replace("$XDG_CONFIG_HOME", &xdg_config)
+        .replace("$XDG_DATA_HOME", &xdg_data)
+        .replace("$XDG_STATE_HOME", &xdg_state)
+        .replace("$XDG_CACHE_HOME", &xdg_cache)
+        .replace("$HOME", &home);
+    PathBuf::from(expanded)
+}
+
+fn sync_state_path() -> PathBuf {
+    get_state_dir().join("sync-state.json")
+}
+
+fn load_sync_state() -> SyncState {
+    fs::read_to_string(sync_state_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_sync_state(state: &SyncState) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
+    atomic_write_bytes(&sync_state_path(), json.as_bytes(), 0o644)
+}
+
+fn git_output(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(out.stdout)
+}
+
+fn fetch_origin_main(repo: &Path) -> Result<String, String> {
+    if !repo.join(".git").is_dir() {
+        return Err(format!(
+            "Repositorio no inicializado en {}. Ejecuta install.sh primero.",
+            repo.display()
+        ));
+    }
+    git_output(repo, &["fetch", "--prune", "origin", "main"])?;
+    let rev = git_output(repo, &["rev-parse", "origin/main"])?;
+    Ok(String::from_utf8_lossy(&rev).trim().to_string())
+}
+
+fn parse_mode(raw: Option<&str>, rel_path: &str) -> u32 {
+    if let Some(m) = raw {
+        if let Ok(parsed) = u32::from_str_radix(m.trim_start_matches("0o"), 8) {
+            return parsed;
+        }
+    }
+    if rel_path.ends_with(".sh") || rel_path.starts_with("bin/") {
+        0o755
+    } else {
+        0o644
+    }
+}
+
+fn twili_new_path(dest: &Path) -> PathBuf {
+    let fname = dest.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    dest.with_file_name(format!("{fname}.twili-new"))
+}
+
+/// Despliega los archivos declarados en `manifest_rel` dentro de `repo`, detectando
+/// ediciones locales contra `old_rev` para no sobrescribir cambios manuales sin `--force`.
+pub fn deploy_manifest_repo(
+    repo: &Path,
+    manifest_rel: &str,
+    old_rev: Option<&str>,
+    new_rev: &str,
+    dry_run: bool,
+    force: bool,
+) -> Result<DeployReport, String> {
+    let manifest_bytes = git_output(repo, &["show", &format!("{new_rev}:{manifest_rel}")])?;
+    let manifest_str = String::from_utf8(manifest_bytes).map_err(|e| e.to_string())?;
+    let manifest: ManifestFile = toml::from_str(&manifest_str).map_err(|e| e.to_string())?;
+
+    let mut report = DeployReport::default();
+
+    for entry in manifest.dotfiles.values() {
+        let src = entry.source.trim_end_matches('/');
+        if entry.privileged {
+            let changed = match old_rev {
+                Some(old) if old != new_rev => {
+                    let diff = git_output(repo, &["diff", "--name-only", old, new_rev, "--", src])?;
+                    !diff.is_empty()
+                }
+                None => true,
+                _ => false,
+            };
+            if changed {
+                report.privileged_pending.push(format!("{src} -> {}", entry.target));
+                report.changed_sources.push(src.to_string());
+            }
+            continue;
+        }
+
+        let target_base = expand_target_path(&entry.target);
+        let listed = git_output(repo, &["ls-tree", "-r", "--name-only", new_rev, "--", src])?;
+        let rel_files: Vec<String> = String::from_utf8_lossy(&listed)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+
+        for rel in rel_files {
+            let dest = if rel == src {
+                target_base.clone()
+            } else if let Some(sub) = rel.strip_prefix(&format!("{src}/")) {
+                target_base.join(sub)
+            } else {
+                continue;
+            };
+
+            let new_bytes = git_output(repo, &["show", &format!("{new_rev}:{rel}")])?;
+            let mode = parse_mode(entry.mode.as_deref(), &rel);
+
+            if let Ok(cur_bytes) = fs::read(&dest) {
+                if cur_bytes == new_bytes {
+                    continue;
+                }
+                let locally_edited = old_rev
+                    .and_then(|old| git_output(repo, &["show", &format!("{old}:{rel}")]).ok())
+                    .is_some_and(|old_bytes| cur_bytes != old_bytes);
+
+                if locally_edited && !force {
+                    let conflict_dest = twili_new_path(&dest);
+                    if !dry_run {
+                        atomic_write_bytes(&conflict_dest, &new_bytes, mode)?;
+                    }
+                    report.conflicts_twili_new.push(conflict_dest);
+                    continue;
+                }
+            }
+
+            if !dry_run {
+                atomic_write_bytes(&dest, &new_bytes, mode)?;
+            }
+            report.updated.push(dest);
+            report.changed_sources.push(rel);
+        }
+    }
+
+    if !dry_run {
+        git_output(repo, &["reset", "--hard", new_rev])?;
+    }
+
+    Ok(report)
+}
+
+fn self_update_cli(
+    cli_repo: &Path,
+    new_rev: &str,
+    state: &mut SyncState,
+    dry_run: bool,
+    force: bool,
+) -> Result<(), String> {
+    println!("→ Actualizando twili-cli ({new_rev})...");
+    if dry_run {
+        println!("  [dry-run] Compilaría twili-cli y re-ejecutaría en ~/.local/bin/twili");
+        return Ok(());
+    }
+
+    git_output(cli_repo, &["reset", "--hard", new_rev])?;
+    let status = Command::new("cargo")
+        .args(["build", "--release", "--manifest-path"])
+        .arg(cli_repo.join("Cargo.toml"))
+        .status()
+        .map_err(|e| format!("cargo build --release: {e}"))?;
+    if !status.success() {
+        return Err("Falló la compilación de twili-cli".to_string());
+    }
+
+    let built_bin = cli_repo.join("target/release/twili");
+    let bin_bytes = fs::read(&built_bin).map_err(|e| e.to_string())?;
+    let dest_bin = expand_target_path("$HOME/.local/bin/twili");
+    atomic_write_bytes(&dest_bin, &bin_bytes, 0o755)?;
+
+    state.cli_rev = Some(new_rev.to_string());
+    save_sync_state(state)?;
+
+    let mut cmd = Command::new(&dest_bin);
+    cmd.arg("update").arg("--skip-cli-self-update");
+    if force {
+        cmd.arg("--force");
+    }
+    let err = cmd.exec();
+    Err(format!("Error al re-ejecutar {}: {err}", dest_bin.display()))
+}
+
+fn run_post_hooks(changed_sources: &[String], dry_run: bool) {
+    let hypr_changed = changed_sources.iter().any(|s| s.starts_with("hyprland/"));
+    let qs_changed = changed_sources.iter().any(|s| s.starts_with("quickshell/"));
+
+    if hypr_changed {
+        if dry_run {
+            println!("  [dry-run] hyprctl reload");
+        } else {
+            let _ = Command::new("hyprctl").arg("reload").status();
+        }
+    }
+    if qs_changed {
+        if dry_run {
+            println!("  [dry-run] systemctl --user restart twili-shell.service");
+        } else {
+            let _ = Command::new("systemctl")
+                .args(["--user", "restart", "twili-shell.service"])
+                .status();
+        }
+    }
+}
+
+pub fn run_update(dry_run: bool, force: bool, skip_cli_self_update: bool) -> Result<(), String> {
+    let repos_dir = get_state_dir().join("repos");
+    let cli_repo = repos_dir.join("twili-cli");
+    let dots_repo = repos_dir.join("twili-dots");
+    let shell_repo = repos_dir.join("twili");
+
+    let mut state = load_sync_state();
+
+    // Fase 1: Fetch
+    let remote_cli = fetch_origin_main(&cli_repo)?;
+    let remote_dots = fetch_origin_main(&dots_repo)?;
+    let remote_shell = fetch_origin_main(&shell_repo)?;
+
+    let cli_changed = state.cli_rev.as_deref() != Some(remote_cli.as_str());
+    let dots_changed = state.dots_rev.as_deref() != Some(remote_dots.as_str());
+    let shell_changed = state.shell_rev.as_deref() != Some(remote_shell.as_str());
+
+    if !cli_changed && !dots_changed && !shell_changed && !force {
+        println!("Twili ya está actualizado en la última revisión.");
+        return Ok(());
+    }
+
+    // Fase 2: Self-update del CLI
+    if (cli_changed || force) && !skip_cli_self_update {
+        self_update_cli(&cli_repo, &remote_cli, &mut state, dry_run, force)?;
+    }
+
+    // Fase 3: Diff y despliegue atómico
+    let mut all_changed_sources = Vec::new();
+    for (repo, manifest, rev_opt, remote_rev, changed) in [
+        (&dots_repo, "packages.toml", state.dots_rev.as_deref(), remote_dots.as_str(), dots_changed),
+        (&shell_repo, "manifest.toml", state.shell_rev.as_deref(), remote_shell.as_str(), shell_changed),
+    ] {
+        if !changed && !force {
+            continue;
+        }
+        let rep = deploy_manifest_repo(repo, manifest, rev_opt, remote_rev, dry_run, force)?;
+        for p in &rep.updated {
+            println!("  ✔ {}", p.display());
+        }
+        for p in &rep.conflicts_twili_new {
+            println!("  ⚠ Edición local preservada; nueva versión en {}", p.display());
+        }
+        for p in &rep.privileged_pending {
+            println!("  ! Requiere sincronización manual con privilegios: {p}");
+        }
+        all_changed_sources.extend(rep.changed_sources);
+    }
+
+    // Fase 4: Hooks y persistencia de estado
+    run_post_hooks(&all_changed_sources, dry_run);
+    if !dry_run {
+        state.dots_rev = Some(remote_dots);
+        state.shell_rev = Some(remote_shell);
+        save_sync_state(&state)?;
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn git_cmd(repo: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .expect("git command failed");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn init_test_repo(dir: &Path) {
+        fs::create_dir_all(dir).unwrap();
+        git_cmd(dir, &["init"]);
+        git_cmd(dir, &["config", "user.email", "test@twili.local"]);
+        git_cmd(dir, &["config", "user.name", "Twili Test"]);
+    }
+
+    #[test]
+    fn test_atomic_write_bytes_mode_and_cleanup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("bin/script.sh");
+        atomic_write_bytes(&target, b"#!/bin/sh\necho ok\n", 0o755).unwrap();
+
+        let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+
+        let leftovers: Vec<_> = fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains("twili-tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "No deben quedar archivos temporales");
+    }
+
+    #[test]
+    fn test_conflict_detection_writes_twili_new() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let dest = tmp.path().join("dest/kitty.conf");
+        init_test_repo(&repo);
+
+        fs::create_dir_all(repo.join("kitty")).unwrap();
+        fs::write(repo.join("kitty/kitty.conf"), "font_size 11\n").unwrap();
+        fs::write(
+            repo.join("packages.toml"),
+            format!("[dotfiles.kitty]\nsource = \"kitty/kitty.conf\"\ntarget = \"{}\"\n", dest.display()),
+        )
+        .unwrap();
+        git_cmd(&repo, &["add", "."]);
+        git_cmd(&repo, &["commit", "-m", "v1"]);
+        let rev1 = git_cmd(&repo, &["rev-parse", "HEAD"]);
+
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&dest, "font_size 14 # user edit\n").unwrap();
+
+        fs::write(repo.join("kitty/kitty.conf"), "font_size 12\n").unwrap();
+        git_cmd(&repo, &["add", "."]);
+        git_cmd(&repo, &["commit", "-m", "v2"]);
+        let rev2 = git_cmd(&repo, &["rev-parse", "HEAD"]);
+
+        let rep = deploy_manifest_repo(&repo, "packages.toml", Some(&rev1), &rev2, false, false).unwrap();
+        assert_eq!(rep.conflicts_twili_new, vec![tmp.path().join("dest/kitty.conf.twili-new")]);
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "font_size 14 # user edit\n");
+        assert_eq!(fs::read_to_string(tmp.path().join("dest/kitty.conf.twili-new")).unwrap(), "font_size 12\n");
+    }
+
+    #[test]
+    fn test_clean_deploy_updates_unmodified_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let dest = tmp.path().join("dest/kitty.conf");
+        init_test_repo(&repo);
+
+        fs::create_dir_all(repo.join("kitty")).unwrap();
+        fs::write(repo.join("kitty/kitty.conf"), "font_size 11\n").unwrap();
+        fs::write(
+            repo.join("packages.toml"),
+            format!("[dotfiles.kitty]\nsource = \"kitty/kitty.conf\"\ntarget = \"{}\"\n", dest.display()),
+        )
+        .unwrap();
+        git_cmd(&repo, &["add", "."]);
+        git_cmd(&repo, &["commit", "-m", "v1"]);
+        let rev1 = git_cmd(&repo, &["rev-parse", "HEAD"]);
+
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&dest, "font_size 11\n").unwrap();
+
+        fs::write(repo.join("kitty/kitty.conf"), "font_size 12\n").unwrap();
+        git_cmd(&repo, &["add", "."]);
+        git_cmd(&repo, &["commit", "-m", "v2"]);
+        let rev2 = git_cmd(&repo, &["rev-parse", "HEAD"]);
+
+        let rep = deploy_manifest_repo(&repo, "packages.toml", Some(&rev1), &rev2, false, false).unwrap();
+        assert_eq!(rep.updated, vec![dest.clone()]);
+        assert!(rep.conflicts_twili_new.is_empty());
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "font_size 12\n");
+        assert_eq!(git_cmd(&repo, &["rev-parse", "HEAD"]), rev2);
+    }
+}

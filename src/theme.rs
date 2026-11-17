@@ -33,15 +33,34 @@ pub fn load_theme_state() -> Option<ThemeState> {
     serde_json::from_str(&content).ok()
 }
 
-pub fn atomic_write(target: &Path, content: &str) -> Result<(), String> {
+pub fn atomic_write_bytes(target: &Path, content: &[u8], mode: u32) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let fname = target.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let tmp = target.with_file_name(format!(".{}.tmp.{}", fname, std::process::id()));
-    fs::write(&tmp, content).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, target).map_err(|e| e.to_string())?;
+    let tmp = target.with_file_name(format!(".{}.twili-tmp-{}", fname, std::process::id()));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = File::create(&tmp)?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+        fs::rename(&tmp, target)?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
     Ok(())
+}
+
+pub fn atomic_write(target: &Path, content: &str) -> Result<(), String> {
+    atomic_write_bytes(target, content.as_bytes(), 0o644)
 }
 
 pub struct ThemeLockGuard {
