@@ -5,7 +5,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::theme::{atomic_write_bytes, get_state_dir};
+use crate::theme::atomic_write_bytes;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct SyncState {
@@ -53,8 +53,12 @@ pub fn expand_target_path(raw: &str) -> PathBuf {
     PathBuf::from(expanded)
 }
 
+fn twili_state_root() -> PathBuf {
+    expand_target_path("$XDG_STATE_HOME/twili")
+}
+
 fn sync_state_path() -> PathBuf {
-    get_state_dir().join("sync-state.json")
+    twili_state_root().join("sync-state.json")
 }
 
 fn load_sync_state() -> SyncState {
@@ -262,7 +266,7 @@ fn run_post_hooks(changed_sources: &[String], dry_run: bool) {
 }
 
 pub fn run_update(dry_run: bool, force: bool, skip_cli_self_update: bool) -> Result<(), String> {
-    let repos_dir = get_state_dir().join("repos");
+    let repos_dir = twili_state_root().join("repos");
     let cli_repo = repos_dir.join("twili-cli");
     let dots_repo = repos_dir.join("twili-dots");
     let shell_repo = repos_dir.join("twili");
