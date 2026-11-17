@@ -1787,7 +1787,14 @@ mod guard_tests {
         assert!(!super::check_wifi_powersave_conf(&tmp.join("missing.conf")));
         let _ = std::fs::remove_dir_all(&tmp);
 
-        let glyphs_raw = std::fs::read_to_string("src/quickshell/files/data/glyphs.json").unwrap();
+        let glyphs_path = [
+            std::path::PathBuf::from("../twili/quickshell/data/glyphs.json"),
+            super::expand_xdg_path("$XDG_CONFIG_HOME/quickshell/data/glyphs.json"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+        .expect("glyphs.json must exist in ../twili/quickshell/data/ or $XDG_CONFIG_HOME/quickshell/data/");
+        let glyphs_raw = std::fs::read_to_string(&glyphs_path).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&glyphs_raw).unwrap();
         let cats = parsed["categories"].as_array().unwrap();
         assert!(cats.len() >= 5);

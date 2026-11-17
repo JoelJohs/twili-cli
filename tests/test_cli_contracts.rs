@@ -102,8 +102,13 @@ fn test_cli_invalid_subcommand() {
 
 #[test]
 fn test_no_hardcoded_twili_repo_paths_in_units_and_scripts() {
-    let dirs = ["src/systemd/user", "src/hyprland/files/binds"];
-    for dir in dirs {
+    let dirs = [
+        "packaging/polkit",
+        "privileged",
+        "../twili-dots/systemd/user",
+        "../twili-dots/hyprland/binds",
+    ];
+    for dir in dirs.into_iter().filter(|d| std::path::Path::new(d).is_dir()) {
         for entry in std::fs::read_dir(dir).expect("failed to read dir").flatten() {
             let path = entry.path();
             if path.is_file() {
