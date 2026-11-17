@@ -239,6 +239,8 @@ struct ServiceState {
 struct DotfileEntry {
     source: String,
     target: String,
+    #[serde(default)]
+    privileged: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -288,7 +290,11 @@ fn expand_xdg_path(raw: &str) -> PathBuf {
 }
 
 fn find_manifest() -> Option<PathBuf> {
-    // Look in current dir, then canonicalized executable ancestors, then /usr/share/twili.
+    let state_dots = update::expand_target_path("$XDG_STATE_HOME/twili/repos/twili-dots/packages.toml");
+    if state_dots.is_file() {
+        return Some(state_dots);
+    }
+    // Look in current dir (or sibling ../twili-dots), then canonicalized executable ancestors, then /usr/share/twili.
     for start in [
         std::env::current_dir().ok(),
         std::env::current_exe().ok().and_then(|p| fs::canonicalize(p).ok()),
@@ -302,9 +308,13 @@ fn find_manifest() -> Option<PathBuf> {
             start
         };
         loop {
-            let candidate = dir.join("packages.toml");
-            if candidate.is_file() {
-                return Some(candidate);
+            for candidate in [
+                dir.join("packages.toml"),
+                dir.join("twili-dots").join("packages.toml"),
+            ] {
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
             if !dir.pop() {
                 break;
@@ -355,6 +365,18 @@ fn is_service_enabled(svc: &str) -> bool {
         .output()
         .map(|out| out.status.success())
         .unwrap_or(false)
+}
+
+fn check_materialized(target: &Path, lang: Lang) -> (bool, String) {
+    if target.exists() {
+        (true, "OK".into())
+    } else {
+        let msg = match lang {
+            Lang::Es => format!("Destino no existe: {}", target.display()),
+            Lang::En => format!("Target does not exist: {}", target.display()),
+        };
+        (false, msg)
+    }
 }
 
 fn check_symlink(target: &Path, expected_src: &Path, lang: Lang) -> (bool, String) {
@@ -436,14 +458,6 @@ fn run_doctor(lang: Lang, json: bool) {
             std::process::exit(1);
         }
     };
-
-    let repo_root = manifest_path.parent().unwrap_or_else(|| Path::new("."));
-    let xdg_config = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-            PathBuf::from(home).join(".config")
-        });
 
     let mut checks: Vec<DiagnosticCheck> = Vec::new();
     let installed_pkgs = get_installed_packages();
@@ -530,32 +544,104 @@ fn run_doctor(lang: Lang, json: bool) {
         }
     }
 
-    // 4. Dotfiles
-    if let Some(dotfiles) = manifest.dotfiles.as_ref() {
-        for entry in dotfiles.values() {
-            let target_str = entry.target
-                .replace("${XDG_CONFIG_HOME}", xdg_config.to_str().unwrap_or(""))
-                .replace("$XDG_CONFIG_HOME", xdg_config.to_str().unwrap_or(""));
-            let target_path = PathBuf::from(target_str);
-            let source_path = repo_root.join(&entry.source);
-            let (ok, msg) = check_symlink(&target_path, &source_path, lang);
+    // 4. Dotfiles (twili-dots packages.toml + twili manifest.toml)
+    let mut dotfile_entries: Vec<DotfileEntry> = manifest
+        .dotfiles
+        .unwrap_or_default()
+        .into_values()
+        .collect();
 
-            checks.push(DiagnosticCheck {
-                category: "dotfiles",
-                item: entry.target.clone(),
-                expected: entry.source.clone(),
-                actual: if ok { "symlink valid".into() } else { "invalid".into() },
-                is_ok: ok,
-                detail: msg,
-                remediation: if ok { None } else {
-                    match lang {
-                        Lang::Es => Some("Ejecuta 'twili install' para regenerar enlaces simbólicos".into()),
-                        Lang::En => Some("Run 'twili install' to regenerate symlinks".into()),
-                    }
-                },
-            });
+    let shell_manifest_path = [
+        update::expand_target_path("$XDG_STATE_HOME/twili/repos/twili/manifest.toml"),
+        manifest_path
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.join("twili/manifest.toml"))
+            .unwrap_or_default(),
+    ]
+    .into_iter()
+    .find(|p| p.is_file());
+
+    if let Some(sp) = shell_manifest_path {
+        if let Ok(raw) = fs::read_to_string(&sp) {
+            if let Ok(parsed) = toml::from_str::<Manifest>(&raw) {
+                if let Some(df) = parsed.dotfiles {
+                    dotfile_entries.extend(df.into_values());
+                }
+            }
         }
     }
+
+    for entry in dotfile_entries {
+        let target_path = update::expand_target_path(&entry.target);
+        if entry.privileged && !target_path.exists() {
+            continue;
+        }
+        let (ok, msg) = check_materialized(&target_path, lang);
+        checks.push(DiagnosticCheck {
+            category: "dotfiles",
+            item: entry.target.clone(),
+            expected: entry.source.clone(),
+            actual: if ok { "materialized".into() } else { "missing".into() },
+            is_ok: ok,
+            detail: msg,
+            remediation: if ok {
+                None
+            } else {
+                Some(match lang {
+                    Lang::Es => "Ejecuta 'twili update' o 'install.sh' para desplegar los archivos".into(),
+                    Lang::En => "Run 'twili update' or 'install.sh' to deploy files".into(),
+                })
+            },
+        });
+    }
+
+    // 4b. Multi-repo state ($XDG_STATE_HOME/twili/repos/* and sync-state.json)
+    let state_root = update::expand_target_path("$XDG_STATE_HOME/twili");
+    for repo_name in ["twili-cli", "twili-dots", "twili"] {
+        let repo_git = state_root.join("repos").join(repo_name).join(".git");
+        let ok = repo_git.is_dir();
+        checks.push(DiagnosticCheck {
+            category: "repos",
+            item: format!("repo:{}", repo_name),
+            expected: "cloned".into(),
+            actual: if ok { "cloned".into() } else { "missing".into() },
+            is_ok: ok,
+            detail: if ok {
+                "OK".into()
+            } else {
+                format!("Repositorio no inicializado: {}", repo_git.display())
+            },
+            remediation: if ok {
+                None
+            } else {
+                Some("Ejecuta '~/Twili/twili/install.sh' para inicializar los repositorios".into())
+            },
+        });
+    }
+
+    let sync_state_file = state_root.join("sync-state.json");
+    let sync_ok = fs::read_to_string(&sync_state_file)
+        .ok()
+        .and_then(|s| serde_json::from_str::<update::SyncState>(&s).ok())
+        .is_some();
+    checks.push(DiagnosticCheck {
+        category: "repos",
+        item: "sync_state".into(),
+        expected: "valid json".into(),
+        actual: if sync_ok { "valid".into() } else { "missing/invalid".into() },
+        is_ok: sync_ok,
+        detail: if sync_ok {
+            "OK".into()
+        } else {
+            format!("Estado inválido o ausente: {}", sync_state_file.display())
+        },
+        remediation: if sync_ok {
+            None
+        } else {
+            Some("Ejecuta 'twili update' o 'install.sh' para regenerar sync-state.json".into())
+        },
+    });
 
     // 5. Btrfs snapshots directory
     let snapshots_dir = Path::new("/.snapshots");
@@ -1814,5 +1900,19 @@ mod guard_tests {
         let cats = parsed["categories"].as_array().unwrap();
         assert!(cats.len() >= 5);
         assert!(cats.iter().all(|c| !c["items"].as_array().unwrap().is_empty()));
+    }
+
+    #[test]
+    fn test_check_materialized_accepts_regular_file_dir_and_rejects_missing() {
+        let tmp = std::env::temp_dir().join(format!("twili_mat_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let file = tmp.join("kitty.conf");
+        std::fs::write(&file, "font_size 11\n").unwrap();
+
+        assert!(super::check_materialized(&tmp, super::Lang::En).0);
+        assert!(super::check_materialized(&file, super::Lang::En).0);
+        assert!(!super::check_materialized(&tmp.join("missing.conf"), super::Lang::En).0);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
