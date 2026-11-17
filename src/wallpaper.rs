@@ -58,12 +58,12 @@ pub fn get_raw_wallpapers_dir() -> PathBuf {
 
 pub fn get_default_wallpapers_dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    let default_dir = PathBuf::from(&home).join("Pictures").join("Wallpapers");
-    if default_dir.is_dir() {
-        default_dir
-    } else {
-        PathBuf::from(home).join("Pictures")
+    let user_dir = PathBuf::from(&home).join("Pictures").join("Wallpapers");
+    if user_dir.is_dir() {
+        return user_dir;
     }
+    let data_home = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{home}/.local/share"));
+    PathBuf::from(data_home).join("twili").join("wallpapers")
 }
 
 pub fn compute_file_id(path: &Path) -> String {
