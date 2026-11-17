@@ -1,4 +1,5 @@
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap_complete::{generate, Shell as CompletionShell};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
@@ -11,6 +12,8 @@ mod wallpaper;
 mod gamer;
 mod lyrics;
 mod update;
+mod shell;
+mod hypr;
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -94,6 +97,19 @@ enum Commands {
         album: Option<String>,
         #[arg(long)]
         duration: Option<u64>,
+    },
+    /// Control Quickshell lifecycle, logs, and IPC
+    Shell(shell::ShellArgs),
+    /// Toggle a Hyprland special workspace and its configured apps
+    Toggle {
+        workspace: String,
+    },
+    /// Hyprland floating window resizer (daemon or one-shot)
+    Resizer(hypr::ResizerArgs),
+    /// Generate shell completions (fish, bash, zsh)
+    Completions {
+        #[arg(value_enum)]
+        shell: CompletionShell,
     },
 }
 
@@ -1836,6 +1852,28 @@ fn main() {
                 duration,
             );
             println!("{}", serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string()));
+        }
+        Commands::Shell(args) => {
+            if let Err(e) = shell::run_shell(args) {
+                eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::Toggle { workspace } => {
+            if let Err(e) = hypr::run_toggle(&workspace) {
+                eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::Resizer(args) => {
+            if let Err(e) = hypr::run_resizer(args) {
+                eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::Completions { shell } => {
+            let mut cmd = Cli::command();
+            generate(shell, &mut cmd, "twili", &mut std::io::stdout());
         }
     }
 }
