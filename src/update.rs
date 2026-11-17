@@ -111,6 +111,21 @@ fn parse_mode(raw: Option<&str>, rel_path: &str) -> u32 {
     }
 }
 
+fn atomic_symlink(dest: &Path, target: &str) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let fname = dest.file_name().and_then(|n| n.to_str()).unwrap_or("link");
+    let tmp = dest.with_file_name(format!(".{fname}.twili-tmp-{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(target, &tmp).map_err(|e| e.to_string())?;
+    if let Err(e) = fs::rename(&tmp, dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
 fn twili_new_path(dest: &Path) -> PathBuf {
     let fname = dest.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     dest.with_file_name(format!("{fname}.twili-new"))
@@ -151,14 +166,17 @@ pub fn deploy_manifest_repo(
         }
 
         let target_base = expand_target_path(&entry.target);
-        let listed = git_output(repo, &["ls-tree", "-r", "--name-only", new_rev, "--", src])?;
-        let rel_files: Vec<String> = String::from_utf8_lossy(&listed)
+        let listed = git_output(repo, &["ls-tree", "-r", new_rev, "--", src])?;
+        let entries: Vec<(String, String)> = String::from_utf8_lossy(&listed)
             .lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
+            .filter_map(|l| {
+                let (meta, path) = l.split_once('\t')?;
+                let git_mode = meta.split_whitespace().next()?.to_string();
+                Some((git_mode, path.trim().to_string()))
+            })
             .collect();
 
-        for rel in rel_files {
+        for (git_mode, rel) in entries {
             let dest = if rel == src {
                 target_base.clone()
             } else if let Some(sub) = rel.strip_prefix(&format!("{src}/")) {
@@ -168,7 +186,25 @@ pub fn deploy_manifest_repo(
             };
 
             let new_bytes = git_output(repo, &["show", &format!("{new_rev}:{rel}")])?;
-            let mode = parse_mode(entry.mode.as_deref(), &rel);
+
+            if git_mode == "120000" {
+                let link_target = String::from_utf8(new_bytes).map_err(|e| e.to_string())?;
+                if fs::read_link(&dest).ok().as_deref() == Some(Path::new(&link_target)) {
+                    continue;
+                }
+                if !dry_run {
+                    atomic_symlink(&dest, &link_target)?;
+                }
+                report.updated.push(dest);
+                report.changed_sources.push(rel);
+                continue;
+            }
+
+            let mode = if git_mode == "100755" && entry.mode.is_none() {
+                0o755
+            } else {
+                parse_mode(entry.mode.as_deref(), &rel)
+            };
 
             if let Ok(cur_bytes) = fs::read(&dest) {
                 if cur_bytes == new_bytes {
@@ -433,5 +469,30 @@ mod tests {
         assert!(rep.conflicts_twili_new.is_empty());
         assert_eq!(fs::read_to_string(&dest).unwrap(), "font_size 12\n");
         assert_eq!(git_cmd(&repo, &["rev-parse", "HEAD"]), rev2);
+    }
+
+    #[test]
+    fn test_git_symlink_120000_is_deployed_as_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let dest_dir = tmp.path().join("dest");
+        init_test_repo(&repo);
+
+        fs::create_dir_all(repo.join("quickshell/services")).unwrap();
+        fs::write(repo.join("quickshell/Theme.qml"), "pragma Singleton\n").unwrap();
+        std::os::unix::fs::symlink("../Theme.qml", repo.join("quickshell/services/Theme.qml")).unwrap();
+        fs::write(
+            repo.join("manifest.toml"),
+            format!("[dotfiles.qs]\nsource = \"quickshell\"\ntarget = \"{}\"\n", dest_dir.display()),
+        )
+        .unwrap();
+        git_cmd(&repo, &["add", "."]);
+        git_cmd(&repo, &["commit", "-m", "v1"]);
+        let rev = git_cmd(&repo, &["rev-parse", "HEAD"]);
+
+        let rep = deploy_manifest_repo(&repo, "manifest.toml", None, &rev, false, false).unwrap();
+        let link_dest = dest_dir.join("services/Theme.qml");
+        assert!(rep.updated.contains(&link_dest));
+        assert_eq!(fs::read_link(&link_dest).unwrap(), PathBuf::from("../Theme.qml"));
     }
 }
