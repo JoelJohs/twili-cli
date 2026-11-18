@@ -663,6 +663,14 @@ fn find_templates_dir() -> PathBuf {
             break;
         }
     }
+    let state_templates = get_state_dir()
+        .parent()
+        .map(|p| p.join("repos").join("twili-cli").join("templates"));
+    if let Some(st) = state_templates {
+        if st.is_dir() {
+            return st;
+        }
+    }
     PathBuf::from("/usr/share/twili/templates")
 }
 
@@ -888,7 +896,7 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         TemplateTarget { name: "kvantum_conf", rel_path: "kvantum/Twili.kvconfig.j2", out_path: config_home.join("Kvantum/Twili/Twili.kvconfig"), embedded: None, only_if_parent_exists: false },
         TemplateTarget { name: "kvantum_svg", rel_path: "kvantum/Twili.svg.j2", out_path: config_home.join("Kvantum/Twili/Twili.svg"), embedded: None, only_if_parent_exists: false },
         TemplateTarget { name: "hyprlock_preset", rel_path: "hyprland/hyprlock_preset.conf.j2", out_path: state_home.join("twili/hyprlock_preset.conf"), embedded: None, only_if_parent_exists: false },
-        TemplateTarget { name: "sddm", rel_path: "sddm/theme.conf.j2", out_path: state_home.join("twili/sddm_theme.conf"), embedded: None, only_if_parent_exists: false },
+        TemplateTarget { name: "sddm", rel_path: "sddm/theme.conf.j2", out_path: state_home.join("twili/sddm_theme.conf"), embedded: Some(include_str!("../templates/sddm/theme.conf.j2")), only_if_parent_exists: false },
         // Targets opcionales estilo Caelestia: solo se escriben si la app existe en ~/.config
         TemplateTarget { name: "btop", rel_path: "extras/btop.theme", out_path: config_home.join("btop/themes/twili.theme"), embedded: Some("theme[main_bg]=\"{{ colors.background }}\"\ntheme[main_fg]=\"{{ colors.on_surface }}\"\ntheme[title]=\"{{ colors.primary }}\"\ntheme[hi_fg]=\"{{ colors.secondary }}\"\ntheme[selected_bg]=\"{{ colors.primary_container }}\"\ntheme[selected_fg]=\"{{ colors.on_primary_container }}\"\n"), only_if_parent_exists: true },
         TemplateTarget { name: "cava", rel_path: "extras/cava.conf", out_path: config_home.join("cava/config"), embedded: Some("[color]\ngradient = 1\ngradient_color_1 = '{{ colors.primary }}'\ngradient_color_2 = '{{ colors.tertiary }}'\n"), only_if_parent_exists: true },
