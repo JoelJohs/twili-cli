@@ -11,7 +11,7 @@ pub struct ShellArgs {
     pub restart: bool,
     #[arg(long, help = "Show twili-shell.service status")]
     pub status: bool,
-    #[arg(short, long, help = "Print shell logs")]
+    #[arg(long, help = "Print shell logs")]
     pub log: bool,
     #[arg(long, value_name = "RULES", help = "Filter logs with qs log -r <RULES>")]
     pub log_rules: Option<String>,

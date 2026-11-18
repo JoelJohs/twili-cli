@@ -799,6 +799,31 @@ fn read_configured_fonts(config_home: &Path) -> (String, String) {
     ("sans-serif".to_string(), "monospace".to_string())
 }
 
+pub fn resolve_template_content(
+    user_dir: &Path,
+    sys_dir: &Path,
+    rel_path: &str,
+    embedded: Option<&str>,
+) -> Option<String> {
+    for base in [user_dir, sys_dir] {
+        let p = base.join(rel_path);
+        if p.is_file() {
+            if let Ok(c) = fs::read_to_string(&p) {
+                return Some(c);
+            }
+        }
+    }
+    embedded.map(|s| s.to_string())
+}
+
+struct TemplateTarget {
+    name: &'static str,
+    rel_path: &'static str,
+    out_path: PathBuf,
+    embedded: Option<&'static str>,
+    only_if_parent_exists: bool,
+}
+
 pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
     let config_home = std::env::var("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -814,6 +839,7 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         });
 
     let templates_dir = find_templates_dir();
+    let user_templates_dir = config_home.join("twili").join("templates");
 
     let mut colors_dict: HashMap<String, String> = state.colors.clone();
     for (k, v) in &state.colors {
@@ -852,17 +878,29 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         }
     }
 
-    let targets: Vec<(&str, PathBuf, PathBuf)> = vec![
-        ("hyprland_lua", templates_dir.join("hyprland").join("generated.lua.j2"), config_home.join("hypr").join("scheme").join("generated.lua")),
-        ("hyprland_conf", templates_dir.join("hyprland").join("colors.conf.j2"), config_home.join("hypr").join("colors.conf")),
-        ("kitty", templates_dir.join("kitty").join("colors.conf.j2"), config_home.join("kitty").join("colors.conf")),
-        ("fish", templates_dir.join("fish").join("colors.fish.j2"), config_home.join("fish").join("colors.fish")),
-        ("gtk3", templates_dir.join("gtk").join("colors.css.j2"), config_home.join("gtk-3.0").join("colors.css")),
-        ("gtk4", templates_dir.join("gtk").join("colors.css.j2"), config_home.join("gtk-4.0").join("colors.css")),
-        ("kvantum_conf", templates_dir.join("kvantum").join("Twili.kvconfig.j2"), config_home.join("Kvantum").join("Twili").join("Twili.kvconfig")),
-        ("kvantum_svg", templates_dir.join("kvantum").join("Twili.svg.j2"), config_home.join("Kvantum").join("Twili").join("Twili.svg")),
-        ("hyprlock_preset", templates_dir.join("hyprland").join("hyprlock_preset.conf.j2"), state_home.join("twili").join("hyprlock_preset.conf")),
-        ("sddm", templates_dir.join("sddm").join("theme.conf.j2"), state_home.join("twili").join("sddm_theme.conf")),
+    let targets: Vec<TemplateTarget> = vec![
+        TemplateTarget { name: "hyprland_lua", rel_path: "hyprland/generated.lua.j2", out_path: config_home.join("hypr/scheme/generated.lua"), embedded: None, only_if_parent_exists: false },
+        TemplateTarget { name: "hyprland_conf", rel_path: "hyprland/colors.conf.j2", out_path: config_home.join("hypr/colors.conf"), embedded: None, only_if_parent_exists: false },
+        TemplateTarget { name: "kitty", rel_path: "kitty/colors.conf.j2", out_path: config_home.join("kitty/colors.conf"), embedded: None, only_if_parent_exists: false },
+        TemplateTarget { name: "fish", rel_path: "fish/colors.fish.j2", out_path: config_home.join("fish/colors.fish"), embedded: None, only_if_parent_exists: false },
+        TemplateTarget { name: "gtk3", rel_path: "gtk/colors.css.j2", out_path: config_home.join("gtk-3.0/colors.css"), embedded: None, only_if_parent_exists: false },
+        TemplateTarget { name: "gtk4", rel_path: "gtk/colors.css.j2", out_path: config_home.join("gtk-4.0/colors.css"), embedded: None, only_if_parent_exists: false },
+        TemplateTarget { name: "kvantum_conf", rel_path: "kvantum/Twili.kvconfig.j2", out_path: config_home.join("Kvantum/Twili/Twili.kvconfig"), embedded: None, only_if_parent_exists: false },
+        TemplateTarget { name: "kvantum_svg", rel_path: "kvantum/Twili.svg.j2", out_path: config_home.join("Kvantum/Twili/Twili.svg"), embedded: None, only_if_parent_exists: false },
+        TemplateTarget { name: "hyprlock_preset", rel_path: "hyprland/hyprlock_preset.conf.j2", out_path: state_home.join("twili/hyprlock_preset.conf"), embedded: None, only_if_parent_exists: false },
+        TemplateTarget { name: "sddm", rel_path: "sddm/theme.conf.j2", out_path: state_home.join("twili/sddm_theme.conf"), embedded: None, only_if_parent_exists: false },
+        // Targets opcionales estilo Caelestia: solo se escriben si la app existe en ~/.config
+        TemplateTarget { name: "btop", rel_path: "extras/btop.theme", out_path: config_home.join("btop/themes/twili.theme"), embedded: Some("theme[main_bg]=\"{{ colors.background }}\"\ntheme[main_fg]=\"{{ colors.on_surface }}\"\ntheme[title]=\"{{ colors.primary }}\"\ntheme[hi_fg]=\"{{ colors.secondary }}\"\ntheme[selected_bg]=\"{{ colors.primary_container }}\"\ntheme[selected_fg]=\"{{ colors.on_primary_container }}\"\n"), only_if_parent_exists: true },
+        TemplateTarget { name: "cava", rel_path: "extras/cava.conf", out_path: config_home.join("cava/config"), embedded: Some("[color]\ngradient = 1\ngradient_color_1 = '{{ colors.primary }}'\ngradient_color_2 = '{{ colors.tertiary }}'\n"), only_if_parent_exists: true },
+        TemplateTarget { name: "discord", rel_path: "extras/discord.scss", out_path: config_home.join("Vencord/themes/twili.theme.css"), embedded: Some(":root { --background-primary: {{ colors.background }}; --background-secondary: {{ colors.surface_container }}; --text-normal: {{ colors.on_surface }}; --brand-experiment: {{ colors.primary }}; }\n"), only_if_parent_exists: true },
+        TemplateTarget { name: "fuzzel", rel_path: "extras/fuzzel.ini", out_path: config_home.join("fuzzel/fuzzel.ini"), embedded: Some("[colors]\nbackground={{ colors.background_strip }}ee\ntext={{ colors.on_surface_strip }}ff\nmatch={{ colors.primary_strip }}ff\nselection={{ colors.primary_container_strip }}ff\nselection-text={{ colors.on_primary_container_strip }}ff\n"), only_if_parent_exists: true },
+        TemplateTarget { name: "htop", rel_path: "extras/htop.theme", out_path: config_home.join("htop/twili.theme"), embedded: Some("# Twili htop palette: {{ colors.primary }} / {{ colors.surface }}\n"), only_if_parent_exists: true },
+        TemplateTarget { name: "nvtop", rel_path: "extras/nvtop.colors", out_path: config_home.join("nvtop/nvtop.colors"), embedded: Some("background = {{ colors.background }}\nforeground = {{ colors.on_surface }}\naccent = {{ colors.primary }}\n"), only_if_parent_exists: true },
+        TemplateTarget { name: "spicetify", rel_path: "extras/spicetify.ini", out_path: config_home.join("spicetify/Themes/Twili/color.ini"), embedded: Some("[Twili]\ntext = {{ colors.on_surface_strip }}\nsubtext = {{ colors.on_surface_variant_strip }}\nmain = {{ colors.background_strip }}\nsidebar = {{ colors.surface_container_strip }}\nbutton = {{ colors.primary_strip }}\n"), only_if_parent_exists: true },
+        TemplateTarget { name: "thunar", rel_path: "extras/thunar.css", out_path: config_home.join("gtk-3.0/thunar-twili.css"), embedded: Some(".thunar { background-color: {{ colors.background }}; color: {{ colors.on_surface }}; }\n"), only_if_parent_exists: true },
+        TemplateTarget { name: "warp", rel_path: "extras/warp.yaml", out_path: config_home.join("warp-terminal/themes/twili.yaml"), embedded: Some("accent: \"{{ colors.primary }}\"\nbackground: \"{{ colors.background }}\"\nforeground: \"{{ colors.on_surface }}\"\n"), only_if_parent_exists: true },
+        TemplateTarget { name: "zed", rel_path: "extras/zed.json", out_path: config_home.join("zed/themes/twili.json"), embedded: Some("{\"name\":\"Twili\",\"themes\":[{\"name\":\"Twili\",\"appearance\":\"{{ mode }}\",\"style\":{\"background\":\"{{ colors.background }}\",\"text\":\"{{ colors.on_surface }}\"}}]}\n"), only_if_parent_exists: true },
+        TemplateTarget { name: "qtengine", rel_path: "extras/qtengine.json", out_path: config_home.join("qtengine/theme.json"), embedded: Some("{\"palette\":{\"window\":\"{{ colors.background }}\",\"windowText\":\"{{ colors.on_surface }}\",\"highlight\":\"{{ colors.primary }}\"}}\n"), only_if_parent_exists: true },
     ];
 
     let raw_lock_wallpaper = state
@@ -896,12 +934,13 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
     let has_face = PathBuf::from(&home_dir).join(".face").is_file();
 
     let env = Environment::new();
-    for (name, tmpl_path, out_path) in targets {
-        if !tmpl_path.is_file() {
+    for t in targets {
+        if t.only_if_parent_exists && !t.out_path.parent().is_some_and(|p| p.is_dir()) {
             continue;
         }
-        let template_content = fs::read_to_string(&tmpl_path)
-            .map_err(|e| format!("Error leyendo {}: {}", tmpl_path.display(), e))?;
+        let Some(template_content) = resolve_template_content(&user_templates_dir, &templates_dir, t.rel_path, t.embedded) else {
+            continue;
+        };
 
         let rendered = env.render_str(&template_content, context! {
             mode => state.mode,
@@ -913,10 +952,10 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
             ui_font => ui_font,
             mono_font => mono_font,
             has_face => has_face,
-        }).map_err(|e| format!("Error renderizando {}: {}", name, e))?;
+        }).map_err(|e| format!("Error renderizando {}: {}", t.name, e))?;
 
-        atomic_write(&out_path, &rendered)
-            .map_err(|e| format!("Error escribiendo {}: {}", out_path.display(), e))?;
+        atomic_write(&t.out_path, &rendered)
+            .map_err(|e| format!("Error escribiendo {}: {}", t.out_path.display(), e))?;
     }
 
     // Asegurar kvantum.kvconfig con theme=Twili
@@ -1155,10 +1194,18 @@ fn apply_preset_with_mode(name: &str, mode_override: Option<&str>) -> Result<The
         _ => return Err(format!("Preset desconocido: '{}'", clean)),
     };
 
+    apply_seed_palette(&clean, seed_color, mode_override.or(Some(default_mode)), scheme_type)
+}
+
+pub fn apply_seed_palette(
+    label: &str,
+    seed_color: &str,
+    mode_override: Option<&str>,
+    scheme_type: &str,
+) -> Result<ThemeState, String> {
     let mode = match mode_override {
-        Some("dark") => "dark",
         Some("light") => "light",
-        _ => default_mode,
+        _ => "dark",
     };
 
     let output = Command::new("matugen")
@@ -1208,7 +1255,7 @@ fn apply_preset_with_mode(name: &str, mode_override: Option<&str>) -> Result<The
         version: 1,
         mode: resolved_mode,
         mode_override: mode_override.unwrap_or("auto").to_string(),
-        preset: clean,
+        preset: label.to_string(),
         wallpaper_path: wp,
         timestamp: now_str,
         colors,
@@ -1219,6 +1266,31 @@ fn apply_preset_with_mode(name: &str, mode_override: Option<&str>) -> Result<The
     reload_all_components(&new_state.mode);
 
     Ok(new_state)
+}
+
+pub fn generate_palette_preview(img_path: &Path, mode_arg: &str) -> Result<serde_json::Value, String> {
+    let resolved_mode = match mode_arg {
+        "dark" | "light" => mode_arg,
+        _ => "dark",
+    };
+    let output = Command::new("matugen")
+        .args([
+            "image",
+            img_path.to_str().unwrap_or(""),
+            "-m",
+            resolved_mode,
+            "-j",
+            "hex",
+        ])
+        .output()
+        .map_err(|e| format!("Fallo al ejecutar matugen: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let json_data: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|e| format!("matugen json: {e}"))?;
+    let (mode, colors) = parse_matugen_palette(&json_data, resolved_mode);
+    Ok(serde_json::json!({ "mode": mode, "colors": colors }))
 }
 
 pub fn set_theme_mode(mode: &str) -> Result<ThemeState, String> {
@@ -1442,5 +1514,31 @@ mod tests {
         atomic_write(&target, "dark").unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "dark");
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_user_template_override_precedence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user_dir = tmp.path().join("user");
+        let sys_dir = tmp.path().join("sys");
+        fs::create_dir_all(user_dir.join("kitty")).unwrap();
+        fs::create_dir_all(sys_dir.join("kitty")).unwrap();
+
+        fs::write(sys_dir.join("kitty/colors.conf.j2"), "sys").unwrap();
+        assert_eq!(
+            resolve_template_content(&user_dir, &sys_dir, "kitty/colors.conf.j2", Some("emb")).as_deref(),
+            Some("sys")
+        );
+
+        fs::write(user_dir.join("kitty/colors.conf.j2"), "user_override").unwrap();
+        assert_eq!(
+            resolve_template_content(&user_dir, &sys_dir, "kitty/colors.conf.j2", Some("emb")).as_deref(),
+            Some("user_override")
+        );
+
+        assert_eq!(
+            resolve_template_content(&user_dir, &sys_dir, "extras/missing.conf", Some("emb")).as_deref(),
+            Some("emb")
+        );
     }
 }

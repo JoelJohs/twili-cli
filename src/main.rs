@@ -14,6 +14,7 @@ mod lyrics;
 mod update;
 mod shell;
 mod hypr;
+mod scheme;
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -111,6 +112,11 @@ enum Commands {
         #[arg(value_enum)]
         shell: CompletionShell,
     },
+    /// Manage ~30 color schemes, flavours, and Material 3 variants
+    Scheme {
+        #[command(subcommand)]
+        action: scheme::SchemeCommands,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -155,14 +161,23 @@ pub enum WallpaperCommands {
     },
     /// Set active wallpaper and apply matching theme
     Set {
-        /// Path to wallpaper image or video
-        path: PathBuf,
+        /// Path to wallpaper image or video (omit with --random)
+        path: Option<PathBuf>,
         /// Color scheme mode (dark, light, auto)
         #[arg(short, long, default_value = "auto")]
         mode: String,
         /// Material You scheme type (e.g. scheme-tonal-spot, scheme-content, scheme-neutral)
         #[arg(short, long)]
         scheme: Option<String>,
+        /// Pick a random wallpaper (>=80% active monitor resolution)
+        #[arg(short, long)]
+        random: bool,
+        /// Print generated JSON scheme without applying wallpaper
+        #[arg(short, long)]
+        print: bool,
+        /// Disable smart dark/light detection; keep current mode
+        #[arg(short = 'N', long)]
+        no_smart: bool,
     },
     /// Search wallpapers on Wallhaven public API
     Search {
@@ -1685,10 +1700,47 @@ fn main() {
                     std::process::exit(1);
                 }
             }
-            WallpaperCommands::Set { path, mode, scheme } => {
-                if let Err(e) = wallpaper::set_wallpaper(&path, &mode, scheme.as_deref()) {
-                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+            WallpaperCommands::Set {
+                path,
+                mode,
+                scheme,
+                random,
+                print,
+                no_smart,
+            } => {
+                let target = if random {
+                    let dir = wallpaper::get_default_wallpapers_dir();
+                    match wallpaper::pick_random_wallpaper(&dir, wallpaper::active_monitor_resolution()) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                            std::process::exit(1);
+                        }
+                    }
+                } else if let Some(p) = path {
+                    p
+                } else {
+                    eprintln!("\x1b[31mError:\x1b[0m Indica una ruta o usa --random");
                     std::process::exit(1);
+                };
+
+                if print {
+                    if let Err(e) = wallpaper::print_wallpaper_scheme(&target, no_smart) {
+                        eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                        std::process::exit(1);
+                    }
+                } else {
+                    let eff_mode = if no_smart {
+                        theme::load_theme_state()
+                            .map(|s| s.mode)
+                            .unwrap_or_else(|| "dark".into())
+                    } else {
+                        mode
+                    };
+                    if let Err(e) = wallpaper::set_wallpaper(&target, &eff_mode, scheme.as_deref()) {
+                        eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                        std::process::exit(1);
+                    }
                 }
             }
             WallpaperCommands::Search { query, category, purity } => {
@@ -1872,8 +1924,22 @@ fn main() {
             }
         }
         Commands::Completions { shell } => {
+            use std::io::Write;
             let mut cmd = Cli::command();
-            generate(shell, &mut cmd, "twili", &mut std::io::stdout());
+            let mut buf = Vec::new();
+            generate(shell, &mut cmd, "twili", &mut buf);
+            if let Err(e) = std::io::stdout().write_all(&buf) {
+                if e.kind() != std::io::ErrorKind::BrokenPipe {
+                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        Commands::Scheme { action } => {
+            if let Err(e) = scheme::run_scheme(action) {
+                eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                std::process::exit(1);
+            }
         }
     }
 }

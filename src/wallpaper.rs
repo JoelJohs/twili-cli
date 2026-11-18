@@ -1,3 +1,4 @@
+use crate::theme;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -1134,9 +1135,83 @@ pub fn download_wallhaven(url: &str, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn active_monitor_resolution() -> Option<(u32, u32)> {
+    let out = Command::new("hyprctl").args(["monitors", "-j"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let arr = val.as_array()?;
+    let mon = arr
+        .iter()
+        .find(|m| m["focused"].as_bool() == Some(true))
+        .or_else(|| arr.first())?;
+    let w = mon["width"].as_u64()? as u32;
+    let h = mon["height"].as_u64()? as u32;
+    Some((w, h))
+}
+
+pub fn pick_random_wallpaper(dir: &Path, monitor_res: Option<(u32, u32)>) -> Result<PathBuf, String> {
+    if !dir.is_dir() {
+        return Err(format!("Directorio de wallpapers no existe: {}", dir.display()));
+    }
+    let mut all_imgs = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+        let p = entry.path();
+        if p.is_file() && matches!(is_supported_wallpaper(&p), Some(("image", _))) {
+            all_imgs.push(p);
+        }
+    }
+    if all_imgs.is_empty() {
+        return Err(format!("No hay imágenes soportadas en {}", dir.display()));
+    }
+
+    let pool: Vec<PathBuf> = if let Some((mw, mh)) = monitor_res {
+        let min_w = (mw * 80) / 100;
+        let min_h = (mh * 80) / 100;
+        let filtered: Vec<PathBuf> = all_imgs
+            .iter()
+            .filter(|p| {
+                image::image_dimensions(p)
+                    .map(|(w, h)| w >= min_w && h >= min_h)
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        if filtered.is_empty() { all_imgs } else { filtered }
+    } else {
+        all_imgs
+    };
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as usize)
+        .unwrap_or(0);
+    Ok(pool[nanos % pool.len()].clone())
+}
+
+pub fn print_wallpaper_scheme(target_path: &Path, no_smart: bool) -> Result<(), String> {
+    let canonical = target_path
+        .canonicalize()
+        .map_err(|e| format!("Archivo no encontrado: {}: {}", target_path.display(), e))?;
+    let mode = if no_smart {
+        theme::load_theme_state()
+            .map(|s| s.mode)
+            .unwrap_or_else(|| "dark".into())
+    } else {
+        "dark".into()
+    };
+    let json = theme::generate_palette_preview(&canonical, &mode)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{parse_wallhaven_search_json, wallhaven_dest_path};
+    use super::{parse_wallhaven_search_json, pick_random_wallpaper, wallhaven_dest_path};
 
     #[test]
     fn test_parse_wallhaven_search_json() {
@@ -1163,5 +1238,18 @@ mod tests {
         assert_eq!(p.file_name().and_then(|n| n.to_str()), Some("wallhaven_ab12cd.png"));
         assert_eq!(p.parent(), Some(super::get_default_wallpapers_dir().as_path()));
         assert!(wallhaven_dest_path("../evil", "https://example.com/a.jpg").is_err());
+    }
+
+    #[test]
+    fn test_random_wallpaper_filters_80_percent_resolution() {
+        let tmp = tempfile::tempdir().unwrap();
+        let small = tmp.path().join("small.png");
+        let large = tmp.path().join("large.png");
+        image::RgbaImage::new(100, 100).save(&small).unwrap();
+        image::RgbaImage::new(1600, 900).save(&large).unwrap();
+
+        // Monitor 1920x1080 -> 80% threshold is 1536x864 -> only large.png qualifies
+        let chosen = pick_random_wallpaper(tmp.path(), Some((1920, 1080))).unwrap();
+        assert_eq!(chosen, large);
     }
 }
