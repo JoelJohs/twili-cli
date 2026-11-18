@@ -15,6 +15,12 @@ pub struct ScreenshotArgs {
     pub region: bool,
     #[arg(short, long, help = "Freeze screen with wayfreeze while selecting region")]
     pub freeze: bool,
+    #[arg(short, long, help = "Capture active window via hyprctl activewindow")]
+    pub window: bool,
+    #[arg(long, help = "Open capture in swappy for annotation")]
+    pub swappy: bool,
+    #[arg(long, help = "Extract text from selected region using tesseract OCR")]
+    pub ocr: bool,
     #[arg(short, long, help = "Output directory (default: ~/Pictures/Screenshots)")]
     pub output: Option<PathBuf>,
 }
@@ -150,18 +156,124 @@ pub fn build_grim_args(region: Option<&str>, out_path: &Path) -> Vec<String> {
     args
 }
 
+pub fn parse_active_window_geometry(raw_json: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(raw_json).ok()?;
+    let at = v.get("at")?.as_array()?;
+    let size = v.get("size")?.as_array()?;
+    let x = at.first()?.as_i64()?;
+    let y = at.get(1)?.as_i64()?;
+    let w = size.first()?.as_i64()?;
+    let h = size.get(1)?.as_i64()?;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    Some(format!("{x},{y} {w}x{h}"))
+}
+
+fn active_window_region() -> Option<String> {
+    let out = Command::new("hyprctl").args(["-j", "activewindow"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_active_window_geometry(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn run_ocr(freeze: bool) -> Result<(), String> {
+    if !cmd_exists("tesseract") {
+        let _ = Command::new("notify-send")
+            .args(["-a", "Twili", "-i", "dialog-warning", "OCR no disponible", "tesseract no está instalado."])
+            .spawn();
+        return Err("tesseract no está instalado".into());
+    }
+    let region = select_slurp_region(freeze)?;
+    let grim_out = Command::new("grim")
+        .args(["-g", &region, "-"])
+        .output()
+        .map_err(|e| format!("grim: {e}"))?;
+    if !grim_out.status.success() {
+        return Err("grim falló al capturar región para OCR".into());
+    }
+
+    let langs = Command::new("tesseract")
+        .arg("--list-langs")
+        .output()
+        .ok()
+        .filter(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.trim() == "spa"))
+        .map(|_| "spa+eng")
+        .unwrap_or("eng");
+
+    let mut tess = Command::new("tesseract")
+        .args(["-", "-", "-l", langs])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("tesseract: {e}"))?;
+    if let Some(mut stdin) = tess.stdin.take() {
+        let _ = stdin.write_all(&grim_out.stdout);
+    }
+    let tess_out = tess.wait_with_output().map_err(|e| format!("tesseract: {e}"))?;
+    let text = String::from_utf8_lossy(&tess_out.stdout).trim().to_string();
+
+    if text.is_empty() {
+        let _ = Command::new("notify-send")
+            .args(["-a", "Twili", "-i", "dialog-information", "OCR", "No se detectó texto en el área."])
+            .spawn();
+    } else {
+        let _ = wl_copy(None, text.as_bytes());
+        let preview: String = text.chars().take(120).collect();
+        let _ = Command::new("notify-send")
+            .args(["-a", "Twili", "-i", "accessories-text-editor", "Texto OCR copiado", &preview])
+            .spawn();
+        println!("{text}");
+    }
+    Ok(())
+}
+
 pub fn run_screenshot(args: ScreenshotArgs) -> Result<(), String> {
+    if args.ocr {
+        return run_ocr(args.freeze);
+    }
+
+    let region = if args.window {
+        match active_window_region() {
+            Some(r) => Some(r),
+            None => Some(select_slurp_region(args.freeze)?),
+        }
+    } else if args.region {
+        Some(select_slurp_region(args.freeze)?)
+    } else {
+        None
+    };
+
+    if args.swappy {
+        let tmp_path = std::env::temp_dir().join(format!("twili-swappy-{}.png", epoch_secs()));
+        let grim_args = build_grim_args(region.as_deref(), &tmp_path);
+        let status = Command::new("grim")
+            .args(&grim_args)
+            .status()
+            .map_err(|e| format!("grim: {e}"))?;
+        if !status.success() {
+            let _ = fs::remove_file(&tmp_path);
+            return Err("grim falló al capturar pantalla".into());
+        }
+        if cmd_exists("swappy") {
+            let _ = Command::new("swappy").args(["-f", &tmp_path.to_string_lossy()]).status();
+        } else if let Ok(bytes) = fs::read(&tmp_path) {
+            let _ = wl_copy(Some("image/png"), &bytes);
+            let _ = Command::new("notify-send")
+                .args(["-a", "Twili", "-i", "camera-photo", "Captura copiada", "Instala swappy para anotar."])
+                .spawn();
+        }
+        let _ = fs::remove_file(&tmp_path);
+        return Ok(());
+    }
+
     let out_dir = args
         .output
         .unwrap_or_else(|| expand_target_path("$HOME/Pictures/Screenshots"));
     fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
     let dest = out_dir.join(format!("screenshot-{}.png", epoch_secs()));
-
-    let region = if args.region {
-        Some(select_slurp_region(args.freeze)?)
-    } else {
-        None
-    };
 
     let grim_args = build_grim_args(region.as_deref(), &dest);
     let status = Command::new("grim")
@@ -498,5 +610,28 @@ mod tests {
         let self_pid = std::process::id() as i32;
         assert!(!is_wf_recorder_pid(self_pid));
         assert!(!is_wf_recorder_pid(-1));
+    }
+
+    #[test]
+    fn test_parse_active_window_geometry_and_screenshot_flags() {
+        assert_eq!(
+            parse_active_window_geometry(r#"{"at":[100,200],"size":[800,600]}"#),
+            Some("100,200 800x600".to_string())
+        );
+        assert_eq!(parse_active_window_geometry(r#"{"at":[0,0],"size":[0,600]}"#), None);
+        assert_eq!(parse_active_window_geometry("invalid"), None);
+
+        use clap::Parser;
+        #[derive(Parser)]
+        struct TestCli {
+            #[command(flatten)]
+            args: ScreenshotArgs,
+        }
+        let parsed = TestCli::try_parse_from(["twili", "-w", "--swappy", "--ocr", "-r", "-f"]).unwrap();
+        assert!(parsed.args.window);
+        assert!(parsed.args.swappy);
+        assert!(parsed.args.ocr);
+        assert!(parsed.args.region);
+        assert!(parsed.args.freeze);
     }
 }
