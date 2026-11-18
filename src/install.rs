@@ -1,0 +1,466 @@
+use clap::Args;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::theme::{self, atomic_write_bytes};
+use crate::update::{expand_target_path, SyncState};
+
+#[derive(Args, Debug, Clone)]
+pub struct InstallArgs {
+    #[arg(long, value_delimiter = ',', help = "Comma-separated optional components to enable")]
+    pub enable_components: Vec<String>,
+    #[arg(long, value_delimiter = ',', help = "Comma-separated components to disable")]
+    pub disable_components: Vec<String>,
+    #[arg(long, value_parser = ["paru", "yay"], help = "AUR helper to use")]
+    pub aur_helper: Option<String>,
+    #[arg(long, help = "Pass --noconfirm to package manager")]
+    pub noconfirm: bool,
+    #[arg(long, help = "Skip automatic config backup before install")]
+    pub no_backup: bool,
+    #[arg(short, long, help = "Preview installation plan without modifying system")]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct FullManifest {
+    #[serde(default)]
+    packages: PackagesTable,
+    #[serde(default)]
+    services: ServicesTable,
+    #[serde(default)]
+    dotfiles: BTreeMap<String, ComponentDotfile>,
+    #[serde(default)]
+    directories: DirectoriesTable,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PackagesTable {
+    #[serde(default)]
+    pacman: BTreeMap<String, toml::Value>,
+    #[serde(default)]
+    aur: BTreeMap<String, toml::Value>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ServicesTable {
+    #[serde(default)]
+    user: BTreeMap<String, ServiceRule>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ServiceRule {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    active: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct DirectoriesTable {
+    #[serde(default)]
+    paths: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct ComponentDotfile {
+    pub source: String,
+    pub target: String,
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub privileged: bool,
+    pub component: Option<String>,
+    #[serde(default)]
+    pub optional: bool,
+    #[serde(default)]
+    pub packages: Vec<String>,
+}
+
+pub fn is_component_enabled(
+    component: Option<&str>,
+    optional: bool,
+    enabled: &[String],
+    disabled: &[String],
+) -> bool {
+    if let Some(c) = component {
+        if disabled.iter().any(|d| d.eq_ignore_ascii_case(c)) {
+            return false;
+        }
+        if enabled.iter().any(|e| e.eq_ignore_ascii_case(c)) {
+            return true;
+        }
+    }
+    !optional
+}
+
+pub fn detect_aur_helper(explicit: Option<&str>) -> Option<String> {
+    if let Some(h) = explicit {
+        return Some(h.to_string());
+    }
+    for cand in ["paru", "yay"] {
+        if Command::new("which")
+            .arg(cand)
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return Some(cand.to_string());
+        }
+    }
+    None
+}
+
+pub fn find_legacy_symlinks(config_dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for sub in ["hypr", "kitty", "quickshell", "systemd/user"] {
+        let dir = config_dir.join(sub);
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if let Ok(target) = fs::read_link(&p) {
+                    if target.to_string_lossy().contains("Twili/src/") {
+                        found.push(p);
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
+        let sp = entry.path();
+        let dp = dst.join(entry.file_name());
+        if sp.is_dir() {
+            copy_dir_recursive(&sp, &dp)?;
+        } else {
+            let bytes = fs::read(&sp).map_err(|e| e.to_string())?;
+            atomic_write_bytes(&dp, &bytes, 0o644)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn backup_configs(
+    config_dir: &Path,
+    backup_root: &Path,
+    dry_run: bool,
+) -> Result<Option<PathBuf>, String> {
+    let dirs_to_save: Vec<(&str, PathBuf)> = ["hypr", "kitty", "quickshell"]
+        .into_iter()
+        .map(|name| (name, config_dir.join(name)))
+        .filter(|(_, p)| p.is_dir())
+        .collect();
+    if dirs_to_save.is_empty() {
+        return Ok(None);
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let dest = backup_root.join(format!("install-{ts}"));
+    if dry_run {
+        return Ok(Some(dest));
+    }
+    for (name, src) in dirs_to_save {
+        copy_dir_recursive(&src, &dest.join(name))?;
+    }
+    Ok(Some(dest))
+}
+
+fn ensure_repo_clone(repos_dir: &Path, name: &str, url: &str, dry_run: bool) -> Result<PathBuf, String> {
+    let dest = repos_dir.join(name);
+    if dest.join(".git").is_dir() {
+        if !dry_run {
+            let _ = Command::new("git")
+                .args(["-C", dest.to_str().unwrap_or(""), "fetch", "--prune", "origin", "main"])
+                .status();
+        }
+        return Ok(dest);
+    }
+    if dry_run {
+        return Ok(dest);
+    }
+    fs::create_dir_all(repos_dir).map_err(|e| e.to_string())?;
+    let status = Command::new("git")
+        .args(["clone", "--depth=1", url, dest.to_str().unwrap_or("")])
+        .status()
+        .map_err(|e| format!("git clone {name}: {e}"))?;
+    if !status.success() {
+        return Err(format!("No se pudo clonar {url}"));
+    }
+    Ok(dest)
+}
+
+fn deploy_repo_entry(repo: &Path, entry: &ComponentDotfile, dry_run: bool) -> Result<usize, String> {
+    let src = entry.source.trim_end_matches('/');
+    let target_base = expand_target_path(&entry.target);
+
+    if entry.privileged {
+        if dry_run {
+            println!("  [dry-run] pkexec install {} -> {}", src, target_base.display());
+            return Ok(1);
+        }
+        let src_path = repo.join(src);
+        if src_path.is_dir() {
+            let _ = Command::new("pkexec").args(["mkdir", "-p", target_base.to_str().unwrap_or("")]).status();
+            let status = Command::new("pkexec")
+                .args(["cp", "-a", &format!("{}/.", src_path.display()), target_base.to_str().unwrap_or("")])
+                .status()
+                .map_err(|e| format!("pkexec cp: {e}"))?;
+            if !status.success() {
+                return Err(format!("Falló despliegue privilegiado hacia {}", target_base.display()));
+            }
+        } else {
+            let status = Command::new("pkexec")
+                .args(["install", "-Dm644", src_path.to_str().unwrap_or(""), target_base.to_str().unwrap_or("")])
+                .status()
+                .map_err(|e| format!("pkexec install: {e}"))?;
+            if !status.success() {
+                return Err(format!("Falló despliegue privilegiado hacia {}", target_base.display()));
+            }
+        }
+        return Ok(1);
+    }
+
+    let out = Command::new("git")
+        .args(["-C", repo.to_str().unwrap_or(""), "ls-tree", "-r", "HEAD", "--", src])
+        .output()
+        .map_err(|e| format!("git ls-tree: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+
+    let mut count = 0;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let Some((meta, rel)) = line.split_once('\t') else { continue };
+        let git_mode = meta.split_whitespace().next().unwrap_or("100644");
+        let rel = rel.trim();
+        let dest = if rel == src {
+            target_base.clone()
+        } else if let Some(sub) = rel.strip_prefix(&format!("{src}/")) {
+            target_base.join(sub)
+        } else {
+            continue;
+        };
+        if dry_run {
+            count += 1;
+            continue;
+        }
+        let blob = Command::new("git")
+            .args(["-C", repo.to_str().unwrap_or(""), "show", &format!("HEAD:{rel}")])
+            .output()
+            .map_err(|e| format!("git show: {e}"))?;
+        if git_mode == "120000" {
+            let target_str = String::from_utf8(blob.stdout).map_err(|e| e.to_string())?;
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let _ = fs::remove_file(&dest);
+            std::os::unix::fs::symlink(target_str, &dest).map_err(|e| e.to_string())?;
+        } else {
+            let mode = entry
+                .mode
+                .as_deref()
+                .and_then(|m| u32::from_str_radix(m.trim_start_matches("0o"), 8).ok())
+                .unwrap_or(if git_mode == "100755" { 0o755 } else { 0o644 });
+            atomic_write_bytes(&dest, &blob.stdout, mode)?;
+        }
+        count += 1;
+    }
+    Ok(count)
+}
+
+pub fn run_install_modular(args: InstallArgs) -> Result<(), String> {
+    let config_home = expand_target_path("$XDG_CONFIG_HOME");
+    let state_root = expand_target_path("$XDG_STATE_HOME/twili");
+    let repos_dir = state_root.join("repos");
+
+    if args.dry_run {
+        println!("\x1b[33m[dry-run] Previsualizando plan de instalación Twili\x1b[0m");
+    }
+
+    // 1. Legacy symlinks
+    let legacy = find_legacy_symlinks(&config_home);
+    if !legacy.is_empty() {
+        println!("⚠ Detectados {} enlaces simbólicos legacy del monorepo:", legacy.len());
+        for p in &legacy {
+            println!("  • {}", p.display());
+            if !args.dry_run {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+
+    // 2. Respaldo automático
+    if !args.no_backup {
+        if let Some(bak) = backup_configs(&config_home, &state_root.join("backups"), args.dry_run)? {
+            println!("→ Respaldo de configuración: {}", bak.display());
+        }
+    }
+
+    // 3. Repositorios multi-repo
+    let cli_repo = ensure_repo_clone(&repos_dir, "twili-cli", "git@github.com:JoelJohs/twili-cli.git", args.dry_run)?;
+    let dots_repo = ensure_repo_clone(&repos_dir, "twili-dots", "git@github.com:JoelJohs/twili-dots.git", args.dry_run)?;
+    let shell_repo = ensure_repo_clone(&repos_dir, "twili", "git@github.com:JoelJohs/twili.git", args.dry_run)?;
+
+    let dots_manifest: FullManifest = fs::read_to_string(dots_repo.join("packages.toml"))
+        .ok()
+        .and_then(|s| toml::from_str(&s).ok())
+        .unwrap_or_default();
+    let shell_manifest: FullManifest = fs::read_to_string(shell_repo.join("manifest.toml"))
+        .ok()
+        .and_then(|s| toml::from_str(&s).ok())
+        .unwrap_or_default();
+
+    // 4. Paquetes de componentes activos
+    let mut pkgs: Vec<String> = dots_manifest.packages.pacman.keys().cloned().collect();
+    pkgs.extend(dots_manifest.packages.aur.keys().cloned());
+    for entry in dots_manifest
+        .dotfiles
+        .values()
+        .chain(shell_manifest.dotfiles.values())
+    {
+        if is_component_enabled(
+            entry.component.as_deref(),
+            entry.optional,
+            &args.enable_components,
+            &args.disable_components,
+        ) {
+            pkgs.extend(entry.packages.iter().cloned());
+        }
+    }
+    pkgs.sort();
+    pkgs.dedup();
+
+    if let Some(helper) = detect_aur_helper(args.aur_helper.as_deref()) {
+        if args.dry_run {
+            println!("  [dry-run] {helper} -S --needed ({} paquetes)", pkgs.len());
+        } else if !pkgs.is_empty() {
+            let mut cmd = Command::new(&helper);
+            cmd.args(["-S", "--needed"]);
+            if args.noconfirm {
+                cmd.arg("--noconfirm");
+            }
+            cmd.args(&pkgs);
+            let _ = cmd.status();
+        }
+    }
+
+    // 5. Despliegue atómico de archivos
+    for (repo, manifest) in [(&dots_repo, &dots_manifest), (&shell_repo, &shell_manifest)] {
+        if !repo.join(".git").is_dir() {
+            continue;
+        }
+        for (name, entry) in &manifest.dotfiles {
+            if !is_component_enabled(
+                entry.component.as_deref(),
+                entry.optional,
+                &args.enable_components,
+                &args.disable_components,
+            ) {
+                continue;
+            }
+            let n = deploy_repo_entry(repo, entry, args.dry_run)?;
+            println!("  ✔ {} ({n} archivo(s))", name);
+        }
+    }
+
+    if !args.dry_run {
+        for dir in &dots_manifest.directories.paths {
+            let _ = fs::create_dir_all(expand_target_path(dir));
+        }
+
+        // 6. Post-install hooks
+        let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).status();
+        for (svc, rule) in &dots_manifest.services.user {
+            if rule.enabled {
+                let _ = Command::new("systemctl").args(["--user", "enable", svc]).status();
+            }
+            if rule.active {
+                let _ = Command::new("systemctl").args(["--user", "restart", svc]).status();
+            }
+        }
+
+        if let Some(state) = theme::load_theme_state() {
+            let _ = theme::render_all_templates(&state);
+        } else {
+            let _ = theme::apply_preset("dark");
+        }
+
+        let rev_of = |r: &Path| -> Option<String> {
+            Command::new("git")
+                .args(["-C", r.to_str().unwrap_or(""), "rev-parse", "HEAD"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        };
+        let sync = SyncState {
+            cli_rev: rev_of(&cli_repo),
+            dots_rev: rev_of(&dots_repo),
+            shell_rev: rev_of(&shell_repo),
+        };
+        if let Ok(json) = serde_json::to_string_pretty(&sync) {
+            let _ = atomic_write_bytes(&state_root.join("sync-state.json"), json.as_bytes(), 0o644);
+        }
+    }
+
+    println!("\n  \x1b[1;32m✔ Instalación Twili completada.\x1b[0m");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_component_filtering_enable_and_disable() {
+        let enabled = vec!["sddm".to_string(), "user-templates".to_string()];
+        let disabled = vec!["kitty".to_string()];
+
+        assert!(is_component_enabled(Some("hyprland"), false, &enabled, &disabled));
+        assert!(!is_component_enabled(Some("kitty"), false, &enabled, &disabled));
+        assert!(is_component_enabled(Some("sddm"), true, &enabled, &disabled));
+        assert!(!is_component_enabled(Some("gaming"), true, &enabled, &disabled));
+    }
+
+    #[test]
+    fn test_backup_configs_creates_snapshot_before_overwrite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("config");
+        let bak_root = tmp.path().join("backups");
+        fs::create_dir_all(cfg.join("kitty")).unwrap();
+        fs::write(cfg.join("kitty/kitty.conf"), "font_size 12\n").unwrap();
+
+        let bak_dir = backup_configs(&cfg, &bak_root, false).unwrap().unwrap();
+        assert!(bak_dir.join("kitty/kitty.conf").is_file());
+        assert_eq!(fs::read_to_string(bak_dir.join("kitty/kitty.conf")).unwrap(), "font_size 12\n");
+    }
+
+    #[test]
+    fn test_install_dry_run_makes_no_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("config");
+        let bak_root = tmp.path().join("backups");
+        fs::create_dir_all(cfg.join("hypr")).unwrap();
+
+        let planned = backup_configs(&cfg, &bak_root, true).unwrap().unwrap();
+        assert!(!planned.exists(), "dry-run must not write backup directory");
+    }
+
+    #[test]
+    fn test_detect_legacy_symlinks_finds_monorepo_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("config");
+        fs::create_dir_all(cfg.join("kitty")).unwrap();
+        std::os::unix::fs::symlink("/home/user/Twili/src/kitty/files/kitty.conf", cfg.join("kitty/kitty.conf")).unwrap();
+
+        let found = find_legacy_symlinks(&cfg);
+        assert_eq!(found, vec![cfg.join("kitty/kitty.conf")]);
+    }
+}

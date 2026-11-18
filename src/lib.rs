@@ -1,5 +1,6 @@
 pub mod gamer;
 pub mod hypr;
+pub mod install;
 pub mod lyrics;
 pub mod scheme;
 pub mod shell;

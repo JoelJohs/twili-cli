@@ -15,6 +15,7 @@ mod update;
 mod shell;
 mod hypr;
 mod scheme;
+mod install;
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -61,11 +62,8 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Install and synchronize packages, dotfiles, and systemd services
-    Install {
-        #[arg(short, long)]
-        dry_run: bool,
-    },
+    /// Modular multi-repo installer (packages, dotfiles, backups, and hooks)
+    Install(install::InstallArgs),
     /// Synchronize twili-cli, twili-dots, and twili shell from remote repositories
     Update {
         #[arg(short, long)]
@@ -1504,176 +1502,6 @@ fn run_delta(lang: Lang, json: bool) {
     }
 }
 
-fn run_install(dry_run: bool, lang: Lang) {
-    if dry_run {
-        println!("\x1b[33m[Modo simulación / dry-run activo]\x1b[0m");
-        run_delta(lang, false);
-        return;
-    }
-
-    let manifest_path = match find_manifest() {
-        Some(p) => p,
-        None => {
-            eprintln!("\x1b[31mError: packages.toml no encontrado\x1b[0m");
-            std::process::exit(1);
-        }
-    };
-
-    let content = fs::read_to_string(&manifest_path).unwrap_or_default();
-    let manifest: Manifest = toml::from_str(&content).unwrap();
-    let repo_root = manifest_path.parent().unwrap_or_else(|| Path::new("."));
-    let xdg_config = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-            PathBuf::from(home).join(".config")
-        });
-
-    let installed_pkgs = get_installed_packages();
-
-    // 1. Install missing pacman packages
-    let mut missing_pacman = Vec::new();
-    if let Some(pkgs) = manifest.packages.as_ref().and_then(|p| p.pacman.as_ref()) {
-        for pkg in pkgs.keys() {
-            if !installed_pkgs.contains(pkg) {
-                missing_pacman.push(pkg.clone());
-            }
-        }
-    }
-    if !missing_pacman.is_empty() {
-        println!("\x1b[1;36mInstalando paquetes pacman:\x1b[0m {}", missing_pacman.join(", "));
-        let mut cmd = Command::new("sudo");
-        cmd.args(["pacman", "-S", "--needed", "--noconfirm"]);
-        cmd.args(&missing_pacman);
-        let status = cmd.status();
-        if let Ok(s) = status {
-            if !s.success() {
-                eprintln!("\x1b[31mError al instalar paquetes pacman.\x1b[0m");
-                std::process::exit(1);
-            }
-        }
-    }
-
-    // 2. Install missing AUR packages
-    let mut missing_aur = Vec::new();
-    if let Some(pkgs) = manifest.packages.as_ref().and_then(|p| p.aur.as_ref()) {
-        for pkg in pkgs.keys() {
-            if !installed_pkgs.contains(pkg) {
-                missing_aur.push(pkg.clone());
-            }
-        }
-    }
-    if !missing_aur.is_empty() {
-        println!("\x1b[1;36mInstalando paquetes AUR:\x1b[0m {}", missing_aur.join(", "));
-        let mut cmd = Command::new("paru");
-        cmd.args(["-S", "--needed", "--noconfirm"]);
-        cmd.args(&missing_aur);
-        let status = cmd.status();
-        if let Ok(s) = status {
-            if !s.success() {
-                eprintln!("\x1b[31mError al instalar paquetes AUR.\x1b[0m");
-                std::process::exit(1);
-            }
-        }
-    }
-
-    // 3. Link dotfiles
-    println!("\x1b[1;36mSincronizando enlaces simbólicos de dotfiles...\x1b[0m");
-    if let Some(dotfiles) = manifest.dotfiles.as_ref() {
-        for entry in dotfiles.values() {
-            let target_str = entry.target
-                .replace("${XDG_CONFIG_HOME}", xdg_config.to_str().unwrap_or(""))
-                .replace("$XDG_CONFIG_HOME", xdg_config.to_str().unwrap_or(""));
-            let target_path = PathBuf::from(target_str);
-            let source_path = repo_root.join(&entry.source);
-
-            if let Some(parent) = target_path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-
-            if target_path.is_symlink() || target_path.exists() {
-                if let Ok(dest) = fs::canonicalize(&target_path) {
-                    if let Ok(src_can) = fs::canonicalize(&source_path) {
-                        if dest == src_can {
-                            continue;
-                        }
-                    }
-                }
-                if target_path.is_dir() && !target_path.is_symlink() {
-                    let _ = fs::remove_dir_all(&target_path);
-                } else {
-                    let _ = fs::remove_file(&target_path);
-                }
-            }
-
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::symlink;
-                if let Err(e) = symlink(&source_path, &target_path) {
-                    eprintln!("  \x1b[31m✖\x1b[0m Fallo al vincular {}: {}", entry.target, e);
-                } else {
-                    println!("  \x1b[32m✔\x1b[0m {}", entry.target);
-                }
-            }
-        }
-    }
-
-    // 4. Ensure ~/.local/bin/twili points to active executable for systemd user units
-    #[cfg(unix)]
-    if let Ok(exe) = std::env::current_exe() {
-        if let Ok(home) = std::env::var("HOME") {
-            let local_bin_dir = PathBuf::from(home).join(".local").join("bin");
-            let _ = fs::create_dir_all(&local_bin_dir);
-            let target_bin = local_bin_dir.join("twili");
-            if fs::canonicalize(&target_bin).ok() != fs::canonicalize(&exe).ok() {
-                let _ = fs::remove_file(&target_bin);
-                let _ = std::os::unix::fs::symlink(&exe, &target_bin);
-            }
-        }
-    }
-
-    // 5. User services
-    println!("\x1b[1;36mHabilitando y arrancando servicios systemd de usuario...\x1b[0m");
-    if let Some(services) = manifest.services.as_ref().and_then(|s| s.user.as_ref()) {
-        for (svc, state) in services {
-            if state.enabled.unwrap_or(false) {
-                let _ = Command::new("systemctl").args(["--user", "enable", svc]).status();
-            }
-            if state.active.unwrap_or(false) {
-                let _ = Command::new("systemctl").args(["--user", "restart", svc]).status();
-            }
-            println!("  \x1b[32m✔\x1b[0m Servicio {}", svc);
-        }
-    }
-
-    // 5. Initialize base theme if missing
-    let current_theme = theme::load_theme_state();
-    if let Some(state) = current_theme {
-        let _ = theme::render_all_templates(&state);
-    } else {
-        let _ = theme::apply_preset("dark");
-    }
-
-    // 7. Ensure user directories
-    if let Some(dirs) = manifest.directories.as_ref().and_then(|d| d.paths.as_ref()) {
-        println!("\x1b[1;36mCreando estructura de directorios de usuario...\x1b[0m");
-        for p in dirs {
-            let dir_path = expand_xdg_path(p);
-            if !dir_path.exists() {
-                if let Err(e) = fs::create_dir_all(&dir_path) {
-                    eprintln!("  \x1b[31m✖\x1b[0m Error creando {}: {}", dir_path.display(), e);
-                } else {
-                    println!("  \x1b[32m✔\x1b[0m {}", dir_path.display());
-                }
-            } else {
-                println!("  \x1b[32m✔\x1b[0m {} (existente)", dir_path.display());
-            }
-        }
-    }
-
-    println!("\n  \x1b[1;32m✔ Sistema Twili instalado y sincronizado exitosamente.\x1b[0m\n");
-}
-
 fn main() {
     let cli = Cli::parse();
     let lang = detect_language(cli.lang);
@@ -1761,7 +1589,12 @@ fn main() {
             BatteryCommands::Threshold { value } => set_battery_threshold(value, lang),
         },
         Commands::Delta { json } => run_delta(lang, json),
-        Commands::Install { dry_run } => run_install(dry_run, lang),
+        Commands::Install(args) => {
+            if let Err(e) = install::run_install_modular(args) {
+                eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                std::process::exit(1);
+            }
+        }
         Commands::Update {
             dry_run,
             force,
