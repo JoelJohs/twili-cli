@@ -12,6 +12,10 @@ pub struct SyncState {
     pub cli_rev: Option<String>,
     pub dots_rev: Option<String>,
     pub shell_rev: Option<String>,
+    #[serde(default)]
+    pub enabled_components: Vec<String>,
+    #[serde(default)]
+    pub disabled_components: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -27,6 +31,9 @@ struct DotfileEntry {
     mode: Option<String>,
     #[serde(default)]
     privileged: bool,
+    component: Option<String>,
+    #[serde(default)]
+    optional: bool,
 }
 
 #[derive(Debug, Default)]
@@ -154,6 +161,19 @@ pub fn deploy_manifest_repo(
     dry_run: bool,
     force: bool,
 ) -> Result<DeployReport, String> {
+    deploy_manifest_repo_with_components(repo, manifest_rel, old_rev, new_rev, dry_run, force, &[], &[])
+}
+
+pub fn deploy_manifest_repo_with_components(
+    repo: &Path,
+    manifest_rel: &str,
+    old_rev: Option<&str>,
+    new_rev: &str,
+    dry_run: bool,
+    force: bool,
+    enabled_components: &[String],
+    disabled_components: &[String],
+) -> Result<DeployReport, String> {
     let manifest_bytes = git_output(repo, &["show", &format!("{new_rev}:{manifest_rel}")])?;
     let manifest_str = String::from_utf8(manifest_bytes).map_err(|e| e.to_string())?;
     let manifest: ManifestFile = toml::from_str(&manifest_str).map_err(|e| e.to_string())?;
@@ -161,6 +181,14 @@ pub fn deploy_manifest_repo(
     let mut report = DeployReport::default();
 
     for entry in manifest.dotfiles.values() {
+        if !crate::install::is_component_enabled(
+            entry.component.as_deref(),
+            entry.optional,
+            enabled_components,
+            disabled_components,
+        ) {
+            continue;
+        }
         let src = entry.source.trim_end_matches('/');
         if entry.privileged {
             let changed = match old_rev {
@@ -219,21 +247,25 @@ pub fn deploy_manifest_repo(
                 parse_mode(entry.mode.as_deref(), &rel)
             };
 
-            if let Ok(cur_bytes) = fs::read(&dest) {
-                if cur_bytes == new_bytes {
-                    continue;
-                }
-                let locally_edited = old_rev
-                    .and_then(|old| git_output(repo, &["show", &format!("{old}:{rel}")]).ok())
-                    .is_some_and(|old_bytes| cur_bytes != old_bytes);
-
-                if locally_edited && !force {
-                    let conflict_dest = twili_new_path(&dest);
-                    if !dry_run {
-                        atomic_write_bytes(&conflict_dest, &new_bytes, mode)?;
+            let is_cur_symlink = fs::symlink_metadata(&dest)
+                .is_ok_and(|m| m.file_type().is_symlink());
+            if !is_cur_symlink {
+                if let Ok(cur_bytes) = fs::read(&dest) {
+                    if cur_bytes == new_bytes {
+                        continue;
                     }
-                    report.conflicts_twili_new.push(conflict_dest);
-                    continue;
+                    let locally_edited = old_rev
+                        .and_then(|old| git_output(repo, &["show", &format!("{old}:{rel}")]).ok())
+                        .is_some_and(|old_bytes| cur_bytes != old_bytes);
+
+                    if locally_edited && !force {
+                        let conflict_dest = twili_new_path(&dest);
+                        if !dry_run {
+                            atomic_write_bytes(&conflict_dest, &new_bytes, mode)?;
+                        }
+                        report.conflicts_twili_new.push(conflict_dest);
+                        continue;
+                    }
                 }
             }
 
@@ -350,7 +382,16 @@ pub fn run_update(dry_run: bool, force: bool, skip_cli_self_update: bool) -> Res
         if !changed && !force {
             continue;
         }
-        let rep = deploy_manifest_repo(repo, manifest, rev_opt, remote_rev, dry_run, force)?;
+        let rep = deploy_manifest_repo_with_components(
+            repo,
+            manifest,
+            rev_opt,
+            remote_rev,
+            dry_run,
+            force,
+            &state.enabled_components,
+            &state.disabled_components,
+        )?;
         for p in &rep.updated {
             println!("  ✔ {}", p.display());
         }
@@ -507,5 +548,59 @@ mod tests {
         let link_dest = dest_dir.join("services/Theme.qml");
         assert!(rep.updated.contains(&link_dest));
         assert_eq!(fs::read_link(&link_dest).unwrap(), PathBuf::from("../Theme.qml"));
+    }
+
+    #[test]
+    fn test_update_skips_disabled_optional_component() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let dest = tmp.path().join("dest/gamemode.ini");
+        init_test_repo(&repo);
+
+        fs::write(repo.join("gamemode.ini"), "[general]\n").unwrap();
+        fs::write(
+            repo.join("packages.toml"),
+            format!("[dotfiles.gamemode]\nsource = \"gamemode.ini\"\ntarget = \"{}\"\ncomponent = \"gaming\"\noptional = true\n", dest.display()),
+        )
+        .unwrap();
+        git_cmd(&repo, &["add", "."]);
+        git_cmd(&repo, &["commit", "-m", "v1"]);
+        let rev = git_cmd(&repo, &["rev-parse", "HEAD"]);
+
+        let rep = deploy_manifest_repo_with_components(&repo, "packages.toml", None, &rev, false, false, &[], &[]).unwrap();
+        assert!(rep.updated.is_empty());
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn test_update_replaces_symlink_with_regular_file_without_false_conflict() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let dest_dir = tmp.path().join("dest");
+        init_test_repo(&repo);
+
+        fs::create_dir_all(repo.join("quickshell/services")).unwrap();
+        fs::write(repo.join("quickshell/Theme.qml"), "pragma Singleton // long content\n").unwrap();
+        std::os::unix::fs::symlink("../Theme.qml", repo.join("quickshell/services/Theme.qml")).unwrap();
+        fs::write(
+            repo.join("manifest.toml"),
+            format!("[dotfiles.qs]\nsource = \"quickshell\"\ntarget = \"{}\"\n", dest_dir.display()),
+        )
+        .unwrap();
+        git_cmd(&repo, &["add", "."]);
+        git_cmd(&repo, &["commit", "-m", "v1"]);
+        let rev1 = git_cmd(&repo, &["rev-parse", "HEAD"]);
+
+        deploy_manifest_repo(&repo, "manifest.toml", None, &rev1, false, false).unwrap();
+
+        fs::remove_file(repo.join("quickshell/services/Theme.qml")).unwrap();
+        fs::write(repo.join("quickshell/services/Theme.qml"), "// standalone\n").unwrap();
+        git_cmd(&repo, &["add", "."]);
+        git_cmd(&repo, &["commit", "-m", "v2"]);
+        let rev2 = git_cmd(&repo, &["rev-parse", "HEAD"]);
+
+        let rep = deploy_manifest_repo(&repo, "manifest.toml", Some(&rev1), &rev2, false, false).unwrap();
+        assert!(rep.conflicts_twili_new.is_empty());
+        assert_eq!(fs::read_to_string(dest_dir.join("services/Theme.qml")).unwrap(), "// standalone\n");
     }
 }

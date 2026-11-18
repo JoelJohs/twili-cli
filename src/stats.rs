@@ -264,12 +264,18 @@ fn read_power_profile() -> String {
 fn read_disks() -> Vec<DiskStats> {
     let mounts = ["/", "/home", "/boot"];
     let mut disks = Vec::new();
+    let mut seen_fsids: Vec<[i32; 2]> = Vec::new();
 
     for &mount in &mounts {
         unsafe {
             let mut stat: libc::statvfs = std::mem::zeroed();
             let c_mount = std::ffi::CString::new(mount).unwrap();
             if libc::statvfs(c_mount.as_ptr(), &mut stat) == 0 {
+                let fsid = [stat.f_fsid as i32, (stat.f_fsid >> 32) as i32];
+                if seen_fsids.contains(&fsid) {
+                    continue;
+                }
+                seen_fsids.push(fsid);
                 let total_bytes = stat.f_blocks as u64 * stat.f_frsize as u64;
                 let free_bytes = stat.f_bfree as u64 * stat.f_frsize as u64;
                 let used_bytes = total_bytes.saturating_sub(free_bytes);

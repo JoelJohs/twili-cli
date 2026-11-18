@@ -240,6 +240,12 @@ pub fn run_record(args: RecordArgs) -> Result<(), String> {
     if let Some((pid, saved_path)) = read_record_pid(&pid_file) {
         if is_wf_recorder_pid(pid) && unsafe { libc::kill(pid, 0) } == 0 {
             unsafe { libc::kill(pid, libc::SIGINT) };
+            for _ in 0..10 {
+                if !is_wf_recorder_pid(pid) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
             let _ = fs::remove_file(&pid_file);
             if args.clipboard {
                 let _ = wl_copy(None, saved_path.to_string_lossy().as_bytes());

@@ -176,12 +176,20 @@ fn ensure_repo_clone(repos_dir: &Path, name: &str, url: &str, dry_run: bool) -> 
     if dest.join(".git").is_dir() {
         if !dry_run {
             let repo_str = dest.to_str().unwrap_or("");
-            let _ = Command::new("git")
+            let fetch = Command::new("git")
                 .args(["-C", repo_str, "fetch", "--prune", "origin", "main"])
-                .status();
-            let _ = Command::new("git")
+                .status()
+                .map_err(|e| format!("git fetch {name}: {e}"))?;
+            if !fetch.success() {
+                return Err(format!("git fetch falló en {name}"));
+            }
+            let reset = Command::new("git")
                 .args(["-C", repo_str, "reset", "--hard", "origin/main"])
-                .status();
+                .status()
+                .map_err(|e| format!("git reset {name}: {e}"))?;
+            if !reset.success() {
+                return Err(format!("git reset falló en {name}"));
+            }
         }
         return Ok(dest);
     }
@@ -258,6 +266,12 @@ fn deploy_repo_entry(repo: &Path, entry: &ComponentDotfile, dry_run: bool) -> Re
             .args(["-C", repo.to_str().unwrap_or(""), "show", &format!("HEAD:{rel}")])
             .output()
             .map_err(|e| format!("git show: {e}"))?;
+        if !blob.status.success() {
+            return Err(format!(
+                "git show HEAD:{rel} falló: {}",
+                String::from_utf8_lossy(&blob.stderr).trim()
+            ));
+        }
         if git_mode == "120000" {
             let target_str = String::from_utf8(blob.stdout).map_err(|e| e.to_string())?;
             if let Some(parent) = dest.parent() {
@@ -410,6 +424,8 @@ pub fn run_install_modular(args: InstallArgs) -> Result<(), String> {
             cli_rev: rev_of(&cli_repo),
             dots_rev: rev_of(&dots_repo),
             shell_rev: rev_of(&shell_repo),
+            enabled_components: args.enable_components,
+            disabled_components: args.disable_components,
         };
         if let Ok(json) = serde_json::to_string_pretty(&sync) {
             let _ = atomic_write_bytes(&state_root.join("sync-state.json"), json.as_bytes(), 0o644);

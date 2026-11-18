@@ -1495,7 +1495,7 @@ fn main() {
                         std::process::exit(1);
                     }
                 } else {
-                    let eff_mode = if no_smart {
+                    let eff_mode = if no_smart && mode == "auto" {
                         theme::load_theme_state()
                             .map(|s| s.mode)
                             .unwrap_or_else(|| "dark".into())

@@ -298,10 +298,8 @@ pub fn fetch_lyrics_with_cache_dir(
 
     match fetch_remote_lrclib(artist, title, album, duration) {
         Some(res) => {
-            if fs::create_dir_all(cache_dir).is_ok() {
-                if let Ok(json) = serde_json::to_string(&res) {
-                    let _ = fs::write(&cache_path, json);
-                }
+            if let Ok(json) = serde_json::to_string(&res) {
+                let _ = crate::theme::atomic_write_bytes(&cache_path, json.as_bytes(), 0o644);
             }
             res
         }
