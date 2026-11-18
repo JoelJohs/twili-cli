@@ -37,6 +37,19 @@ pub struct DeployReport {
     pub changed_sources: Vec<String>,
 }
 
+pub fn cmd_exists(bin: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&paths).any(|dir| {
+        let p = dir.join(bin);
+        fs::metadata(&p)
+            .map(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+            .unwrap_or(false)
+    })
+}
+
 pub fn expand_target_path(raw: &str) -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let xdg_config = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{home}/.config"));

@@ -489,11 +489,11 @@ pub fn set_wallpaper(
 
     // 1. Dispatch to skwd wall apply
     let wall_type = if kind == "video" { "video" } else { "static" };
-    let json_payload = format!(
-        r#"{{"path":"{}","type":"{}"}}"#,
-        canonical.to_string_lossy(),
-        wall_type
-    );
+    let json_payload = serde_json::json!({
+        "path": canonical.to_string_lossy(),
+        "type": wall_type,
+    })
+    .to_string();
 
     let skwd_status = Command::new("skwd")
         .args(["wall", "apply", &json_payload])

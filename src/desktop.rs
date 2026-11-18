@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::theme::atomic_write_bytes;
-use crate::update::expand_target_path;
+use crate::update::{cmd_exists, expand_target_path};
 
 #[derive(Args, Debug, Clone)]
 pub struct ScreenshotArgs {
@@ -54,11 +54,13 @@ fn epoch_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn cmd_exists(bin: &str) -> bool {
-    Command::new("which")
-        .arg(bin)
-        .output()
-        .is_ok_and(|o| o.status.success())
+pub fn is_wf_recorder_pid(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    fs::read_to_string(format!("/proc/{pid}/comm"))
+        .map(|c| c.trim() == "wf-recorder")
+        .unwrap_or(false)
 }
 
 pub fn find_dmenu_launcher() -> Option<(&'static str, Vec<&'static str>)> {
@@ -227,12 +229,16 @@ pub fn run_record(args: RecordArgs) -> Result<(), String> {
     if args.pause {
         let (pid, _) = read_record_pid(&pid_file)
             .ok_or("No hay ninguna grabación activa para pausar")?;
+        if !is_wf_recorder_pid(pid) {
+            let _ = fs::remove_file(&pid_file);
+            return Err("El PID registrado ya no corresponde a wf-recorder".into());
+        }
         unsafe { libc::kill(pid, libc::SIGUSR1) };
         return Ok(());
     }
 
     if let Some((pid, saved_path)) = read_record_pid(&pid_file) {
-        if unsafe { libc::kill(pid, 0) } == 0 {
+        if is_wf_recorder_pid(pid) && unsafe { libc::kill(pid, 0) } == 0 {
             unsafe { libc::kill(pid, libc::SIGINT) };
             let _ = fs::remove_file(&pid_file);
             if args.clipboard {
@@ -479,5 +485,12 @@ mod tests {
         let entries = load_emoji_entries(&emojis, &glyphs);
         assert!(entries.contains(&"🚀 rocket".to_string()));
         assert!(entries.contains(&"󰣇 arch".to_string()));
+    }
+
+    #[test]
+    fn test_is_wf_recorder_pid_rejects_non_matching_proc() {
+        let self_pid = std::process::id() as i32;
+        assert!(!is_wf_recorder_pid(self_pid));
+        assert!(!is_wf_recorder_pid(-1));
     }
 }

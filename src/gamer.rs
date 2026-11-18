@@ -56,20 +56,10 @@ pub fn load_gamer_state() -> GamerState {
 
 pub fn save_gamer_state(state: &GamerState) -> Result<(), String> {
     let path = gamer_state_path();
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let tmp_path = path.with_extension("tmp");
     let json = serde_json::to_string_pretty(state)
         .map_err(|e| format!("Error al serializar gamer_mode.json: {}", e))?;
-
-    fs::write(&tmp_path, json)
-        .map_err(|e| format!("Error al escribir archivo temporal {}: {}", tmp_path.display(), e))?;
-
-    fs::rename(&tmp_path, &path)
-        .map_err(|e| format!("Error al renombrar archivo de estado {}: {}", path.display(), e))?;
-
-    Ok(())
+    crate::theme::atomic_write_bytes(&path, json.as_bytes(), 0o644)
+        .map_err(|e| format!("Error al guardar {}: {}", path.display(), e))
 }
 
 pub fn is_gamer_mode_active() -> bool {

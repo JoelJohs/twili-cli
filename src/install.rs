@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::theme::{self, atomic_write_bytes};
-use crate::update::{expand_target_path, SyncState};
+use crate::update::{cmd_exists, expand_target_path, SyncState};
 
 #[derive(Args, Debug, Clone)]
 pub struct InstallArgs {
@@ -100,16 +100,10 @@ pub fn detect_aur_helper(explicit: Option<&str>) -> Option<String> {
     if let Some(h) = explicit {
         return Some(h.to_string());
     }
-    for cand in ["paru", "yay"] {
-        if Command::new("which")
-            .arg(cand)
-            .output()
-            .is_ok_and(|o| o.status.success())
-        {
-            return Some(cand.to_string());
-        }
-    }
-    None
+    ["paru", "yay"]
+        .into_iter()
+        .find(|cand| cmd_exists(cand))
+        .map(String::from)
 }
 
 pub fn find_legacy_symlinks(config_dir: &Path) -> Vec<PathBuf> {
@@ -135,7 +129,12 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     for entry in fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
         let sp = entry.path();
         let dp = dst.join(entry.file_name());
-        if sp.is_dir() {
+        let meta = fs::symlink_metadata(&sp).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            let link_target = fs::read_link(&sp).map_err(|e| e.to_string())?;
+            let _ = fs::remove_file(&dp);
+            std::os::unix::fs::symlink(link_target, &dp).map_err(|e| e.to_string())?;
+        } else if meta.is_dir() {
             copy_dir_recursive(&sp, &dp)?;
         } else {
             let bytes = fs::read(&sp).map_err(|e| e.to_string())?;
@@ -351,7 +350,10 @@ pub fn run_install_modular(args: InstallArgs) -> Result<(), String> {
                 cmd.arg("--noconfirm");
             }
             cmd.args(&pkgs);
-            let _ = cmd.status();
+            let status = cmd.status().map_err(|e| format!("{helper}: {e}"))?;
+            if !status.success() {
+                return Err(format!("{helper} falló con código {:?}", status.code()));
+            }
         }
     }
 
@@ -466,5 +468,19 @@ mod tests {
 
         let found = find_legacy_symlinks(&cfg);
         assert_eq!(found, vec![cfg.join("kitty/kitty.conf")]);
+    }
+
+    #[test]
+    fn test_backup_configs_preserves_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("config");
+        let bak_root = tmp.path().join("backups");
+        fs::create_dir_all(cfg.join("quickshell/services")).unwrap();
+        fs::write(cfg.join("quickshell/Theme.qml"), "pragma Singleton\n").unwrap();
+        std::os::unix::fs::symlink("../Theme.qml", cfg.join("quickshell/services/Theme.qml")).unwrap();
+
+        let bak_dir = backup_configs(&cfg, &bak_root, false).unwrap().unwrap();
+        let backed_link = bak_dir.join("quickshell/services/Theme.qml");
+        assert_eq!(fs::read_link(&backed_link).unwrap(), PathBuf::from("../Theme.qml"));
     }
 }

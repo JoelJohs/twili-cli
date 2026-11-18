@@ -210,7 +210,12 @@ pub fn run_toggle(workspace: &str) -> Result<(), String> {
                 .collect();
 
             if matching.is_empty() && !app.command.is_empty() {
-                let joined = app.command.join(" ");
+                let joined = app
+                    .command
+                    .iter()
+                    .map(|a| format!("'{}'", a.replace('\'', "'\\''")))
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 let _ = hypr_dispatch(&["exec", &joined]);
             } else if app.r#move {
                 for c in matching {
@@ -331,6 +336,18 @@ pub fn run_resizer(args: ResizerArgs) -> Result<(), String> {
         cfg.resizer.rules
     };
 
+    let compiled: Vec<(ResizerRule, Option<Regex>)> = rules
+        .into_iter()
+        .map(|r| {
+            let re = if r.match_type == "titleRegex" {
+                Regex::new(&r.name).ok()
+            } else {
+                None
+            };
+            (r, re)
+        })
+        .collect();
+
     let sock = socket2_path()?;
     let stream = UnixStream::connect(&sock).map_err(|e| format!("socket2 {}: {e}", sock.display()))?;
     let reader = BufReader::new(stream);
@@ -358,7 +375,13 @@ pub fn run_resizer(args: ResizerArgs) -> Result<(), String> {
             continue;
         }
 
-        if let Some(rule) = rules.iter().find(|r| rule_matches(r, title, title)) {
+        if let Some((rule, _)) = compiled.iter().find(|(r, re)| match r.match_type.as_str() {
+            "titleRegex" => re.as_ref().is_some_and(|rx| rx.is_match(title)),
+            _ => rule_matches(r, title, title),
+        }) {
+            if last_seen.len() > 128 {
+                last_seen.retain(|_, t| t.elapsed() < Duration::from_secs(60));
+            }
             last_seen.insert(addr.clone(), Instant::now());
             let is_floating = hyprctl_json("clients")
                 .ok()

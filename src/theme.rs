@@ -1007,7 +1007,7 @@ pub fn reload_all_components(mode: &str) {
     let fish_conf = config_home.join("fish").join("colors.fish");
     if fish_conf.is_file() {
         let _ = Command::new("fish")
-            .args(["-c", &format!("source {}", fish_conf.display())])
+            .args(["-c", "source \"$argv[1]\"", "--", &fish_conf.to_string_lossy()])
             .output();
     }
 }
@@ -1197,6 +1197,23 @@ fn apply_preset_with_mode(name: &str, mode_override: Option<&str>) -> Result<The
     apply_seed_palette(&clean, seed_color, mode_override.or(Some(default_mode)), scheme_type)
 }
 
+pub fn iso8601_now() -> String {
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::gmtime_r(&t, &mut tm);
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min,
+            tm.tm_sec
+        )
+    }
+}
+
 pub fn apply_seed_palette(
     label: &str,
     seed_color: &str,
@@ -1235,21 +1252,7 @@ pub fn apply_seed_palette(
 
     let current = load_theme_state();
     let wp = current.and_then(|s| s.wallpaper_path);
-
-    let now_str = unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::gmtime_r(&t, &mut tm);
-        format!(
-            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-            tm.tm_year + 1900,
-            tm.tm_mon + 1,
-            tm.tm_mday,
-            tm.tm_hour,
-            tm.tm_min,
-            tm.tm_sec
-        )
-    };
+    let now_str = iso8601_now();
 
     let new_state = ThemeState {
         version: 1,

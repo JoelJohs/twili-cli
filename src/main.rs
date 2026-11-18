@@ -6,17 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-mod theme;
-mod stats;
-mod wallpaper;
-mod gamer;
-mod lyrics;
-mod update;
-mod shell;
-mod hypr;
-mod scheme;
-mod install;
-mod desktop;
+use twili::{desktop, gamer, hypr, install, lyrics, scheme, shell, stats, theme, update, wallpaper};
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -306,27 +296,6 @@ fn detect_language(explicit: Option<Lang>) -> Lang {
     }
 }
 
-fn expand_xdg_path(raw: &str) -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    let xdg_config = std::env::var("XDG_CONFIG_HOME")
-        .unwrap_or_else(|_| format!("{}/.config", home));
-    let xdg_cache = std::env::var("XDG_CACHE_HOME")
-        .unwrap_or_else(|_| format!("{}/.cache", home));
-    let xdg_state = std::env::var("XDG_STATE_HOME")
-        .unwrap_or_else(|_| format!("{}/.local/state", home));
-
-    PathBuf::from(
-        raw.replace("${XDG_CONFIG_HOME}", &xdg_config)
-            .replace("$XDG_CONFIG_HOME", &xdg_config)
-            .replace("${XDG_CACHE_HOME}", &xdg_cache)
-            .replace("$XDG_CACHE_HOME", &xdg_cache)
-            .replace("${XDG_STATE_HOME}", &xdg_state)
-            .replace("$XDG_STATE_HOME", &xdg_state)
-            .replace("${HOME}", &home)
-            .replace("$HOME", &home),
-    )
-}
-
 fn find_manifest() -> Option<PathBuf> {
     let state_dots = update::expand_target_path("$XDG_STATE_HOME/twili/repos/twili-dots/packages.toml");
     if state_dots.is_file() {
@@ -414,43 +383,6 @@ fn check_materialized(target: &Path, lang: Lang) -> (bool, String) {
             Lang::En => format!("Target does not exist: {}", target.display()),
         };
         (false, msg)
-    }
-}
-
-fn check_symlink(target: &Path, expected_src: &Path, lang: Lang) -> (bool, String) {
-    if !target.exists() && fs::symlink_metadata(target).is_err() {
-        let msg = match lang {
-            Lang::Es => format!("Destino no existe: {}", target.display()),
-            Lang::En => format!("Target does not exist: {}", target.display()),
-        };
-        return (false, msg);
-    }
-
-    let actual_target = match fs::read_link(target) {
-        Ok(t) => t,
-        Err(_) => {
-            let msg = match lang {
-                Lang::Es => format!("El destino no es un enlace simbólico: {}", target.display()),
-                Lang::En => format!("Target is not a symlink: {}", target.display()),
-            };
-            return (false, msg);
-        }
-    };
-
-    let resolved_actual = fs::canonicalize(target).unwrap_or(actual_target);
-    let resolved_expected = match fs::canonicalize(expected_src) {
-        Ok(p) => p,
-        Err(_) => expected_src.to_path_buf(),
-    };
-
-    if resolved_actual != resolved_expected {
-        let msg = match lang {
-            Lang::Es => format!("Apunta a {}, esperado {}", resolved_actual.display(), resolved_expected.display()),
-            Lang::En => format!("Points to {}, expected {}", resolved_actual.display(), resolved_expected.display()),
-        };
-        (false, msg)
-    } else {
-        (true, "OK".into())
     }
 }
 
@@ -737,7 +669,7 @@ fn run_doctor(lang: Lang, json: bool) {
     // 6. User directories
     if let Some(dirs) = manifest.directories.as_ref().and_then(|d| d.paths.as_ref()) {
         for p in dirs {
-            let dir_path = expand_xdg_path(p);
+            let dir_path = update::expand_target_path(p);
             let is_ok = dir_path.is_dir();
             checks.push(DiagnosticCheck {
                 category: "directory",
@@ -956,7 +888,7 @@ pub fn target_blur_passes(current_ac: bool, ac_passes: u32) -> u32 {
 }
 
 fn read_configured_blur_passes() -> u32 {
-    let path = expand_xdg_path("$XDG_STATE_HOME/twili/hypr_overrides.conf");
+    let path = update::expand_target_path("$XDG_STATE_HOME/twili/hypr_overrides.conf");
     if let Ok(content) = fs::read_to_string(path) {
         for line in content.lines() {
             if let Some(val) = line.trim().strip_prefix("decoration:blur:passes") {
@@ -1150,31 +1082,8 @@ fn find_threshold_node() -> Option<PathBuf> {
     None
 }
 
-fn get_iso8601_now() -> String {
-    unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::gmtime_r(&t, &mut tm);
-        format!(
-            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-            tm.tm_year + 1900,
-            tm.tm_mon + 1,
-            tm.tm_mday,
-            tm.tm_hour,
-            tm.tm_min,
-            tm.tm_sec
-        )
-    }
-}
-
 fn get_state_path() -> PathBuf {
-    let base = std::env::var("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-            PathBuf::from(home).join(".local").join("state")
-        });
-    base.join("twili").join("battery_threshold.json")
+    update::expand_target_path("$XDG_STATE_HOME/twili/battery_threshold.json")
 }
 
 fn get_persisted_threshold() -> Option<u32> {
@@ -1189,20 +1098,13 @@ fn get_persisted_threshold() -> Option<u32> {
 
 fn persist_threshold(value: u32, node_path: &Path) -> Result<(), String> {
     let state_file = get_state_path();
-    let parent = state_file.parent().ok_or("Directorio de estado inválido")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-
     let payload = serde_json::json!({
         "threshold": value,
-        "updated_at": get_iso8601_now(),
+        "updated_at": theme::iso8601_now(),
         "source_node": node_path.to_string_lossy(),
     });
-
-    let tmp_file = parent.join("battery_threshold.tmp");
-    fs::write(&tmp_file, serde_json::to_string_pretty(&payload).unwrap())
-        .map_err(|e| e.to_string())?;
-    fs::rename(&tmp_file, &state_file).map_err(|e| e.to_string())?;
-    Ok(())
+    let json = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+    theme::atomic_write_bytes(&state_file, json.as_bytes(), 0o644)
 }
 
 fn show_battery_status(lang: Lang) {
@@ -1363,15 +1265,20 @@ fn run_delta(lang: Lang, json: bool) {
         }
     };
 
-    let content = fs::read_to_string(&manifest_path).unwrap_or_default();
-    let manifest: Manifest = toml::from_str(&content).unwrap();
-    let repo_root = manifest_path.parent().unwrap_or_else(|| Path::new("."));
-    let xdg_config = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-            PathBuf::from(home).join(".config")
-        });
+    let content = match fs::read_to_string(&manifest_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("\x1b[31mError leyendo {}: {}\x1b[0m", manifest_path.display(), e);
+            std::process::exit(1);
+        }
+    };
+    let manifest: Manifest = match toml::from_str(&content) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("\x1b[31mError parseando {}: {}\x1b[0m", manifest_path.display(), e);
+            std::process::exit(1);
+        }
+    };
 
     let installed_pkgs = get_installed_packages();
 
@@ -1407,32 +1314,53 @@ fn run_delta(lang: Lang, json: bool) {
     }
 
     let mut missing_dotfiles = Vec::new();
-    let mut divergent_dotfiles = Vec::new();
+    let divergent_dotfiles: Vec<(String, String)> = Vec::new();
     let mut synced_dotfiles = 0;
 
-    if let Some(dotfiles) = manifest.dotfiles.as_ref() {
-        for entry in dotfiles.values() {
-            let target_str = entry.target
-                .replace("${XDG_CONFIG_HOME}", xdg_config.to_str().unwrap_or(""))
-                .replace("$XDG_CONFIG_HOME", xdg_config.to_str().unwrap_or(""));
-            let target_path = PathBuf::from(target_str);
-            let source_path = repo_root.join(&entry.source);
+    let mut dotfile_entries: Vec<DotfileEntry> = manifest
+        .dotfiles
+        .unwrap_or_default()
+        .into_values()
+        .collect();
 
-            let (ok, _) = check_symlink(&target_path, &source_path, lang);
-            if ok {
-                synced_dotfiles += 1;
-            } else if !target_path.exists() && fs::symlink_metadata(&target_path).is_err() {
-                missing_dotfiles.push((entry.target.clone(), entry.source.clone()));
-            } else {
-                divergent_dotfiles.push((entry.target.clone(), entry.source.clone()));
+    let shell_manifest_path = [
+        update::expand_target_path("$XDG_STATE_HOME/twili/repos/twili/manifest.toml"),
+        manifest_path
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.join("twili/manifest.toml"))
+            .unwrap_or_default(),
+    ]
+    .into_iter()
+    .find(|p| p.is_file());
+
+    if let Some(sp) = shell_manifest_path {
+        if let Ok(raw) = fs::read_to_string(&sp) {
+            if let Ok(parsed) = toml::from_str::<Manifest>(&raw) {
+                if let Some(df) = parsed.dotfiles {
+                    dotfile_entries.extend(df.into_values());
+                }
             }
+        }
+    }
+
+    for entry in dotfile_entries {
+        let target_path = update::expand_target_path(&entry.target);
+        if entry.privileged && !target_path.exists() {
+            continue;
+        }
+        let (ok, _) = check_materialized(&target_path, lang);
+        if ok {
+            synced_dotfiles += 1;
+        } else {
+            missing_dotfiles.push((entry.target.clone(), entry.source.clone()));
         }
     }
 
     let mut missing_directories = Vec::new();
     if let Some(dirs) = manifest.directories.as_ref().and_then(|d| d.paths.as_ref()) {
         for p in dirs {
-            if !expand_xdg_path(p).is_dir() {
+            if !update::expand_target_path(p).is_dir() {
                 missing_directories.push(p.clone());
             }
         }
@@ -1840,7 +1768,7 @@ mod guard_tests {
 
     #[test]
     fn test_expand_xdg_path_resolves_vars() {
-        let p = super::expand_xdg_path("$XDG_CACHE_HOME/twili");
+        let p = twili::update::expand_target_path("$XDG_CACHE_HOME/twili");
         assert!(p.to_string_lossy().ends_with("/twili"));
         assert!(!p.to_string_lossy().contains("$XDG_CACHE_HOME"));
     }
@@ -1860,7 +1788,7 @@ mod guard_tests {
 
         let glyphs_path = [
             std::path::PathBuf::from("../twili/quickshell/data/glyphs.json"),
-            super::expand_xdg_path("$XDG_CONFIG_HOME/quickshell/data/glyphs.json"),
+            twili::update::expand_target_path("$XDG_CONFIG_HOME/quickshell/data/glyphs.json"),
         ]
         .into_iter()
         .find(|p| p.is_file())
