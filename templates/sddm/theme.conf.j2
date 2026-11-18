@@ -1,6 +1,7 @@
 [General]
-LayoutPreset={{ lock_preset | default("notch-frame") }}
+LayoutPreset={{ lock_preset | default("split-screen") }}
 Background={{ sddm_background | default("background.png") }}
+BlurredBackground={{ sddm_blurred_background | default("background_blurred.png") }}
 BackgroundFallback=background.png
 Avatar=avatar.png
 BackgroundColor={{ colors.background }}
@@ -8,10 +9,14 @@ SurfaceColor={{ colors.surface_container }}
 SurfaceHighColor={{ colors.surface_container_high }}
 MainColor={{ colors.on_surface }}
 AccentColor={{ colors.primary }}
+OnAccentColor={{ colors.on_primary | default(colors.background) }}
 PrimaryColor={{ colors.primary }}
 TextColor={{ colors.on_surface }}
 SubtextColor={{ colors.on_surface_variant }}
 BorderColor={{ colors.outline_variant }}
 ErrorColor={{ colors.error }}
+GreetingText=Bienvenido
+HourFormat=HH:mm
+DateFormat=dddd, d 'de' MMMM
 FontFamily={{ ui_font | default("sans-serif") }}
 MonoFontFamily={{ mono_font | default("monospace") }}

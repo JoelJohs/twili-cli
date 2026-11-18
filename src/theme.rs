@@ -919,15 +919,20 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         .map(|s| s.to_lowercase())
         .unwrap_or_default();
     let sddm_is_video = matches!(sddm_ext.as_str(), "mp4" | "webm" | "mkv");
-    let sddm_background = if sddm_is_video {
-        format!("background.{}", sddm_ext)
-    } else {
-        "background.png".to_string()
-    };
-    if let Some(ref sp) = sddm_src_path {
+    let (sddm_background, sddm_blurred_background) = if let Some(ref sp) = sddm_src_path {
         let resolved_sddm_img = resolve_lock_wallpaper(sp);
-        let _ = generate_blurred_to(&resolved_sddm_img, "sddm_wallpaper_blurred.png");
-    }
+        let blurred = generate_blurred_to(&resolved_sddm_img, "sddm_wallpaper_blurred.png");
+        let sharp = if sddm_is_video {
+            format!("background.{}", sddm_ext)
+        } else if Path::new(&resolved_sddm_img).is_file() {
+            resolved_sddm_img
+        } else {
+            "background.png".to_string()
+        };
+        (sharp, blurred)
+    } else {
+        ("background.png".to_string(), "background_blurred.png".to_string())
+    };
     let lock_preset = read_lock_preset();
     let (ui_font, mono_font) = read_configured_fonts(&config_home);
     let home_dir = std::env::var("HOME").unwrap_or_else(|_| ".".into());
@@ -948,6 +953,7 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
             terminal => terminal_palette,
             lock_wallpaper => lock_wallpaper,
             sddm_background => sddm_background,
+            sddm_blurred_background => sddm_blurred_background,
             lock_preset => lock_preset,
             ui_font => ui_font,
             mono_font => mono_font,
