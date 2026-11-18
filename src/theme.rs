@@ -979,7 +979,8 @@ pub fn reload_all_components(mode: &str) {
     let kitty_conf = config_home.join("kitty").join("colors.conf");
     if kitty_conf.is_file() {
         let _ = Command::new("kitty")
-            .args(["@", "--to", "unix:@mykitty", "set-colors", "--all", "--configured", kitty_conf.to_str().unwrap()])
+            .args(["@", "--to", "unix:@mykitty", "set-colors", "--all", "--configured"])
+            .arg(&kitty_conf)
             .output();
     }
     let _ = Command::new("pkill").args(["-USR1", "-x", "kitty"]).output();
@@ -1031,14 +1032,10 @@ pub fn extract_thumbnail_if_animated(wall_path: &Path) -> PathBuf {
             let _ = fs::create_dir_all(p);
         }
         let _ = Command::new("ffmpeg")
-            .args([
-                "-y",
-                "-ss", "00:00:01",
-                "-i", wall_path.to_str().unwrap(),
-                "-vframes", "1",
-                "-update", "1",
-                thumb_path.to_str().unwrap(),
-            ])
+            .args(["-y", "-ss", "00:00:01", "-i"])
+            .arg(wall_path)
+            .args(["-vframes", "1", "-update", "1"])
+            .arg(&thumb_path)
             .output();
         if thumb_path.is_file() {
             return thumb_path;
@@ -1091,23 +1088,15 @@ fn apply_theme_from_wallpaper_inner(
     }
 
     let target_img = extract_thumbnail_if_animated(wall_path);
-    let mut args = vec![
-        "image",
-        target_img.to_str().unwrap(),
-        "-m",
-        req_mode,
-        "-j",
-        "hex",
-        "--source-color-index",
-        "0",
-    ];
+    let mut cmd = Command::new("matugen");
+    cmd.arg("image")
+        .arg(&target_img)
+        .args(["-m", req_mode, "-j", "hex", "--source-color-index", "0"]);
     if let Some(st) = scheme_type {
-        args.push("-t");
-        args.push(st);
+        cmd.args(["-t", st]);
     }
 
-    let output = Command::new("matugen")
-        .args(&args)
+    let output = cmd
         .output()
         .map_err(|e| format!("Fallo al ejecutar matugen: {}", e))?;
 
@@ -1120,21 +1109,7 @@ fn apply_theme_from_wallpaper_inner(
         .map_err(|e| format!("Error decodificando json de matugen: {}", e))?;
 
     let (resolved_mode, colors) = parse_matugen_palette(&json_data, req_mode);
-
-    let now_str = unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::gmtime_r(&t, &mut tm);
-        format!(
-            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-            tm.tm_year + 1900,
-            tm.tm_mon + 1,
-            tm.tm_mday,
-            tm.tm_hour,
-            tm.tm_min,
-            tm.tm_sec
-        )
-    };
+    let now_str = iso8601_now();
 
     let new_mode_override = if mode_arg == "dark" || mode_arg == "light" {
         let _ = save_color_scheme(mode_arg);

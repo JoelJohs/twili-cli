@@ -992,12 +992,8 @@ pub fn ingest_wallpapers(
     let mut catalog_entries: Vec<WallpaperEntry> = catalog_map.into_values().collect();
     catalog_entries.sort_by(|a, b| a.name.cmp(&b.name));
 
-    let cache_dir = get_cache_dir();
-    let tmp_path = cache_dir.join(format!("wallpapers.json.tmp.{}", std::process::id()));
     if let Ok(bytes) = serde_json::to_vec_pretty(&catalog_entries) {
-        if fs::write(&tmp_path, bytes).is_ok() {
-            let _ = fs::rename(&tmp_path, &catalog_path);
-        }
+        let _ = theme::atomic_write_bytes(&catalog_path, &bytes, 0o644);
     }
 
     if json_output {
@@ -1113,23 +1109,21 @@ pub fn download_wallhaven(url: &str, id: &str) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
+    let part = dest.with_extension("part");
     let out = Command::new("curl")
-        .args([
-            "-sS",
-            "--fail",
-            "--max-time",
-            "20",
-            "-A",
-            "Twili/1.1",
-            "-o",
-            dest.to_str().ok_or("Ruta inválida")?,
-            url,
-        ])
+        .args(["-sS", "--fail", "--max-time", "20", "-A", "Twili/1.1", "-o"])
+        .arg(&part)
+        .arg(url)
         .output()
         .map_err(|e| format!("No se pudo ejecutar curl: {}", e))?;
     if !out.status.success() {
+        let _ = fs::remove_file(&part);
         return Err(format!("Descarga Wallhaven falló ({})", out.status));
     }
+    fs::rename(&part, &dest).map_err(|e| {
+        let _ = fs::remove_file(&part);
+        e.to_string()
+    })?;
     scan_wallpapers(None)?;
     println!("{}", dest.display());
     Ok(())
