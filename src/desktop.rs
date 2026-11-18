@@ -359,6 +359,7 @@ pub fn run_record(args: RecordArgs) -> Result<(), String> {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             let _ = fs::remove_file(&pid_file);
+            let _ = Command::new("quickshell").args(["ipc", "call", "capture", "syncRecord"]).spawn();
             if args.clipboard {
                 let _ = wl_copy(None, saved_path.to_string_lossy().as_bytes());
             }
@@ -399,6 +400,7 @@ pub fn run_record(args: RecordArgs) -> Result<(), String> {
         .map_err(|e| format!("wf-recorder: {e}"))?;
 
     write_record_pid(&pid_file, child.id() as i32, &out_path)?;
+    let _ = Command::new("quickshell").args(["ipc", "call", "capture", "syncRecord"]).spawn();
     println!("Grabando -> {} (PID {})", out_path.display(), child.id());
     Ok(())
 }
