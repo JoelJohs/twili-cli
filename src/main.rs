@@ -16,6 +16,7 @@ mod shell;
 mod hypr;
 mod scheme;
 mod install;
+mod desktop;
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -115,6 +116,14 @@ enum Commands {
         #[command(subcommand)]
         action: scheme::SchemeCommands,
     },
+    /// Take screenshots (region, freeze, clipboard, notification)
+    Screenshot(desktop::ScreenshotArgs),
+    /// Toggle screen recording with wf-recorder (region, audio, pause, clipboard)
+    Record(desktop::RecordArgs),
+    /// Manage cliphist clipboard history via dmenu
+    Clipboard(desktop::ClipboardArgs),
+    /// Pick or fetch Unicode emojis and Nerd Font glyphs
+    Emoji(desktop::EmojiArgs),
 }
 
 #[derive(Subcommand, Debug)]
@@ -1770,6 +1779,30 @@ fn main() {
         }
         Commands::Scheme { action } => {
             if let Err(e) = scheme::run_scheme(action) {
+                eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::Screenshot(args) => {
+            if let Err(e) = desktop::run_screenshot(args) {
+                eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::Record(args) => {
+            if let Err(e) = desktop::run_record(args) {
+                eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::Clipboard(args) => {
+            if let Err(e) = desktop::run_clipboard(args) {
+                eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                std::process::exit(1);
+            }
+        }
+        Commands::Emoji(args) => {
+            if let Err(e) = desktop::run_emoji(args) {
                 eprintln!("\x1b[31mError:\x1b[0m {}", e);
                 std::process::exit(1);
             }

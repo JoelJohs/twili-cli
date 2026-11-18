@@ -1,3 +1,4 @@
+pub mod desktop;
 pub mod gamer;
 pub mod hypr;
 pub mod install;

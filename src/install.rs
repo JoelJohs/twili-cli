@@ -176,8 +176,12 @@ fn ensure_repo_clone(repos_dir: &Path, name: &str, url: &str, dry_run: bool) -> 
     let dest = repos_dir.join(name);
     if dest.join(".git").is_dir() {
         if !dry_run {
+            let repo_str = dest.to_str().unwrap_or("");
             let _ = Command::new("git")
-                .args(["-C", dest.to_str().unwrap_or(""), "fetch", "--prune", "origin", "main"])
+                .args(["-C", repo_str, "fetch", "--prune", "origin", "main"])
+                .status();
+            let _ = Command::new("git")
+                .args(["-C", repo_str, "reset", "--hard", "origin/main"])
                 .status();
         }
         return Ok(dest);
