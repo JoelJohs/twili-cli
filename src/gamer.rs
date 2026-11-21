@@ -7,7 +7,6 @@ use std::process::Command;
 pub struct GamerState {
     pub active: bool,
     pub previous_profile: String,
-    pub previous_liquid: bool,
     #[serde(default)]
     pub paused_wallpaper_pid: Option<i32>,
 }
@@ -17,7 +16,6 @@ impl Default for GamerState {
         Self {
             active: false,
             previous_profile: "balanced".to_string(),
-            previous_liquid: true,
             paused_wallpaper_pid: None,
         }
     }
@@ -167,7 +165,6 @@ pub fn gamer_on() -> Result<GamerState, String> {
     let new_state = GamerState {
         active: true,
         previous_profile: prev_profile,
-        previous_liquid: current_state.previous_liquid,
         paused_wallpaper_pid: wallpaper_pid,
     };
 
@@ -211,7 +208,6 @@ pub fn gamer_off() -> Result<GamerState, String> {
     let new_state = GamerState {
         active: false,
         previous_profile: restore_profile,
-        previous_liquid: current_state.previous_liquid,
         paused_wallpaper_pid: None,
     };
 
@@ -246,7 +242,6 @@ mod tests {
         let state = GamerState::default();
         assert!(!state.active);
         assert_eq!(state.previous_profile, "balanced");
-        assert!(state.previous_liquid);
     }
 
     #[test]
@@ -254,7 +249,6 @@ mod tests {
         let state = GamerState {
             active: true,
             previous_profile: "power-saver".to_string(),
-            previous_liquid: false,
             paused_wallpaper_pid: Some(12345),
         };
         let json = serde_json::to_string(&state).expect("serialize");

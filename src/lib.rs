@@ -3,6 +3,7 @@ pub mod gamer;
 pub mod hypr;
 pub mod install;
 pub mod lyrics;
+pub mod manifest;
 pub mod scheme;
 pub mod shell;
 pub mod stats;

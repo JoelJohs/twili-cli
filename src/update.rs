@@ -5,6 +5,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::manifest::DotfileEntry;
 use crate::theme::atomic_write_bytes;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -22,18 +23,6 @@ pub struct SyncState {
 struct ManifestFile {
     #[serde(default)]
     dotfiles: BTreeMap<String, DotfileEntry>,
-}
-
-#[derive(Debug, Deserialize)]
-struct DotfileEntry {
-    source: String,
-    target: String,
-    mode: Option<String>,
-    #[serde(default)]
-    privileged: bool,
-    component: Option<String>,
-    #[serde(default)]
-    optional: bool,
 }
 
 #[derive(Debug, Default)]
@@ -106,6 +95,73 @@ fn git_output(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
+/// Reads many git blobs with a single `git cat-file --batch` process.
+/// `specs` are revision-qualified paths, e.g. `HEAD:kitty/kitty.conf`.
+pub fn batch_blobs(repo: &Path, specs: &[String]) -> Result<Vec<Vec<u8>>, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    if specs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("git cat-file: {e}"))?;
+    {
+        let mut stdin = child.stdin.take().ok_or("git cat-file: stdin cerrado")?;
+        let input: String = specs.iter().map(|s| format!("{s}\n")).collect();
+        // Write on a thread so a large tree cannot fill git's stdout pipe and deadlock.
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(input.as_bytes());
+        });
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("git cat-file: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+
+    let mut buf = out.stdout.as_slice();
+    let mut blobs = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let nl = buf
+            .iter()
+            .position(|&b| b == b'\n')
+            .ok_or_else(|| format!("git cat-file: respuesta truncada para {spec}"))?;
+        let header = String::from_utf8_lossy(&buf[..nl]);
+        buf = &buf[nl + 1..];
+        let size = header
+            .split_whitespace()
+            .nth(2)
+            .ok_or_else(|| format!("git cat-file: objeto ausente {spec}"))?
+            .parse::<usize>()
+            .map_err(|e| e.to_string())?;
+        if buf.len() < size {
+            return Err(format!("git cat-file: blob incompleto {spec}"));
+        }
+        blobs.push(buf[..size].to_vec());
+        buf = &buf[size..];
+        if buf.first() == Some(&b'\n') {
+            buf = &buf[1..];
+        }
+    }
+    Ok(blobs)
+}
+
+/// True when a managed repo has uncommitted changes to tracked files.
+/// Untracked files (e.g. `target/`) are ignored on purpose.
+pub fn has_tracked_changes(repo: &Path) -> bool {
+    git_output(repo, &["status", "--porcelain", "--untracked-files=no"])
+        .map(|out| !out.is_empty())
+        .unwrap_or(false)
+}
+
 fn fetch_origin_main(repo: &Path) -> Result<String, String> {
     if !repo.join(".git").is_dir() {
         return Err(format!(
@@ -118,7 +174,7 @@ fn fetch_origin_main(repo: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&rev).trim().to_string())
 }
 
-fn parse_mode(raw: Option<&str>, rel_path: &str) -> u32 {
+pub fn parse_mode(raw: Option<&str>, rel_path: &str) -> u32 {
     if let Some(m) = raw {
         if let Ok(parsed) = u32::from_str_radix(m.trim_start_matches("0o"), 8) {
             return parsed;
@@ -164,6 +220,7 @@ pub fn deploy_manifest_repo(
     deploy_manifest_repo_with_components(repo, manifest_rel, old_rev, new_rev, dry_run, force, &[], &[])
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn deploy_manifest_repo_with_components(
     repo: &Path,
     manifest_rel: &str,
@@ -177,6 +234,13 @@ pub fn deploy_manifest_repo_with_components(
     let manifest_bytes = git_output(repo, &["show", &format!("{new_rev}:{manifest_rel}")])?;
     let manifest_str = String::from_utf8(manifest_bytes).map_err(|e| e.to_string())?;
     let manifest: ManifestFile = toml::from_str(&manifest_str).map_err(|e| e.to_string())?;
+
+    if has_tracked_changes(repo) && !force {
+        return Err(format!(
+            "{} tiene cambios locales sin commitear; guarda o descarta esos cambios antes de actualizar",
+            repo.display()
+        ));
+    }
 
     let mut report = DeployReport::default();
 
@@ -217,7 +281,13 @@ pub fn deploy_manifest_repo_with_components(
             })
             .collect();
 
-        for (git_mode, rel) in entries {
+        let specs: Vec<String> = entries
+            .iter()
+            .map(|(_, rel)| format!("{new_rev}:{rel}"))
+            .collect();
+        let blobs = batch_blobs(repo, &specs)?;
+
+        for ((git_mode, rel), new_bytes) in entries.into_iter().zip(blobs) {
             let dest = if rel == src {
                 target_base.clone()
             } else if let Some(sub) = rel.strip_prefix(&format!("{src}/")) {
@@ -225,8 +295,6 @@ pub fn deploy_manifest_repo_with_components(
             } else {
                 continue;
             };
-
-            let new_bytes = git_output(repo, &["show", &format!("{new_rev}:{rel}")])?;
 
             if git_mode == "120000" {
                 let link_target = String::from_utf8(new_bytes).map_err(|e| e.to_string())?;
@@ -297,9 +365,16 @@ fn self_update_cli(
         return Ok(());
     }
 
+    if has_tracked_changes(cli_repo) && !force {
+        return Err(format!(
+            "{} tiene cambios locales sin commitear; guarda o descarta esos cambios antes de actualizar",
+            cli_repo.display()
+        ));
+    }
+
     git_output(cli_repo, &["reset", "--hard", new_rev])?;
     let status = Command::new("cargo")
-        .args(["build", "--release", "--manifest-path"])
+        .args(["build", "--release", "--locked", "--manifest-path"])
         .arg(cli_repo.join("Cargo.toml"))
         .status()
         .map_err(|e| format!("cargo build --release: {e}"))?;
@@ -602,5 +677,21 @@ mod tests {
         let rep = deploy_manifest_repo(&repo, "manifest.toml", Some(&rev1), &rev2, false, false).unwrap();
         assert!(rep.conflicts_twili_new.is_empty());
         assert_eq!(fs::read_to_string(dest_dir.join("services/Theme.qml")).unwrap(), "// standalone\n");
+    }
+
+    #[test]
+    fn test_batch_blobs_reads_multiple_objects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        init_test_repo(&repo);
+        fs::write(repo.join("a.txt"), "alpha\n").unwrap();
+        fs::write(repo.join("b.txt"), "beta\n").unwrap();
+        git_cmd(&repo, &["add", "."]);
+        git_cmd(&repo, &["commit", "-m", "v1"]);
+        let rev = git_cmd(&repo, &["rev-parse", "HEAD"]);
+
+        let blobs =
+            batch_blobs(&repo, &[format!("{rev}:a.txt"), format!("{rev}:b.txt")]).unwrap();
+        assert_eq!(blobs, vec![b"alpha\n".to_vec(), b"beta\n".to_vec()]);
     }
 }

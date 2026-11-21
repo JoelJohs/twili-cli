@@ -247,7 +247,11 @@ pub fn run_screenshot(args: ScreenshotArgs) -> Result<(), String> {
     };
 
     if args.swappy {
-        let tmp_path = std::env::temp_dir().join(format!("twili-swappy-{}.png", epoch_secs()));
+        let tmp_path = std::env::temp_dir().join(format!(
+            "twili-swappy-{}-{}.png",
+            epoch_secs(),
+            std::process::id()
+        ));
         let grim_args = build_grim_args(region.as_deref(), &tmp_path);
         let status = Command::new("grim")
             .args(&grim_args)
@@ -273,7 +277,11 @@ pub fn run_screenshot(args: ScreenshotArgs) -> Result<(), String> {
         .output
         .unwrap_or_else(|| expand_target_path("$HOME/Pictures/Screenshots"));
     fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-    let dest = out_dir.join(format!("screenshot-{}.png", epoch_secs()));
+    let dest = out_dir.join(format!(
+        "screenshot-{}-{}.png",
+        epoch_secs(),
+        std::process::id()
+    ));
 
     let grim_args = build_grim_args(region.as_deref(), &dest);
     let status = Command::new("grim")
@@ -352,11 +360,16 @@ pub fn run_record(args: RecordArgs) -> Result<(), String> {
     if let Some((pid, saved_path)) = read_record_pid(&pid_file) {
         if is_wf_recorder_pid(pid) && unsafe { libc::kill(pid, 0) } == 0 {
             unsafe { libc::kill(pid, libc::SIGINT) };
-            for _ in 0..10 {
+            let mut stopped = false;
+            for _ in 0..40 {
                 if !is_wf_recorder_pid(pid) {
+                    stopped = true;
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            if !stopped {
+                return Err("wf-recorder no se detuvo tras SIGINT; la grabación sigue activa".into());
             }
             let _ = fs::remove_file(&pid_file);
             let _ = Command::new("quickshell").args(["ipc", "call", "capture", "syncRecord"]).spawn();
@@ -383,7 +396,11 @@ pub fn run_record(args: RecordArgs) -> Result<(), String> {
 
     let rec_dir = expand_target_path("$HOME/Videos/Recordings");
     fs::create_dir_all(&rec_dir).map_err(|e| e.to_string())?;
-    let out_path = rec_dir.join(format!("recording-{}.mp4", epoch_secs()));
+    let out_path = rec_dir.join(format!(
+        "recording-{}-{}.mp4",
+        epoch_secs(),
+        std::process::id()
+    ));
 
     let region = if args.region {
         Some(select_slurp_region(false)?)

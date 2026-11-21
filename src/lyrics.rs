@@ -59,7 +59,6 @@ pub fn normalize_query(input: &str) -> String {
     }
 
     let cleaned = out
-        .trim()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
@@ -147,7 +146,7 @@ fn parse_lrc_timestamp(tag: &str) -> Option<u64> {
         None => (sec_part, "0"),
     };
     let secs: u64 = sec_str.trim().parse().ok()?;
-    let frac_trimmed = &frac_str.trim()[..frac_str.trim().len().min(3)];
+    let frac_trimmed: String = frac_str.trim().chars().take(3).collect();
     let frac_val: u64 = if frac_trimmed.is_empty() {
         0
     } else {
@@ -331,6 +330,14 @@ mod tests {
         assert_eq!(parsed[2].text, "Chorus line");
         assert_eq!(parsed[3].time_ms, 130_000);
         assert_eq!(parsed[3].text, "Chorus line");
+    }
+
+    #[test]
+    fn test_parse_lrc_timestamp_is_byte_safe() {
+        // Must not panic when the fraction contains a multibyte char.
+        assert_eq!(parse_lrc_timestamp("00:05.5é"), None);
+        assert_eq!(parse_lrc_timestamp("00:05.12é"), None);
+        assert_eq!(parse_lrc_timestamp("00:05.500"), Some(5_500));
     }
 
     #[test]

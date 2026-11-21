@@ -7,7 +7,11 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::theme::{self, atomic_write_bytes};
-use crate::update::{cmd_exists, expand_target_path, SyncState};
+use crate::update::{
+    batch_blobs, cmd_exists, expand_target_path, has_tracked_changes, parse_mode, SyncState,
+};
+
+pub use crate::manifest::DotfileEntry as ComponentDotfile;
 
 #[derive(Args, Debug, Clone)]
 pub struct InstallArgs {
@@ -63,20 +67,6 @@ struct ServiceRule {
 struct DirectoriesTable {
     #[serde(default)]
     paths: Vec<String>,
-}
-
-#[derive(Debug, Deserialize, Clone)]
-pub struct ComponentDotfile {
-    pub source: String,
-    pub target: String,
-    pub mode: Option<String>,
-    #[serde(default)]
-    pub privileged: bool,
-    pub component: Option<String>,
-    #[serde(default)]
-    pub optional: bool,
-    #[serde(default)]
-    pub packages: Vec<String>,
 }
 
 pub fn is_component_enabled(
@@ -176,6 +166,12 @@ fn ensure_repo_clone(repos_dir: &Path, name: &str, url: &str, dry_run: bool) -> 
     if dest.join(".git").is_dir() {
         if !dry_run {
             let repo_str = dest.to_str().unwrap_or("");
+            if has_tracked_changes(&dest) {
+                return Err(format!(
+                    "{} tiene cambios locales sin commitear; guárdalos o descártalos antes de instalar",
+                    dest.display()
+                ));
+            }
             let fetch = Command::new("git")
                 .args(["-C", repo_str, "fetch", "--prune", "origin", "main"])
                 .status()
@@ -198,7 +194,7 @@ fn ensure_repo_clone(repos_dir: &Path, name: &str, url: &str, dry_run: bool) -> 
     }
     fs::create_dir_all(repos_dir).map_err(|e| e.to_string())?;
     let status = Command::new("git")
-        .args(["clone", "--depth=1", url, dest.to_str().unwrap_or("")])
+        .args(["clone", url, dest.to_str().unwrap_or("")])
         .status()
         .map_err(|e| format!("git clone {name}: {e}"))?;
     if !status.success() {
@@ -227,8 +223,14 @@ fn deploy_repo_entry(repo: &Path, entry: &ComponentDotfile, dry_run: bool) -> Re
                 return Err(format!("Falló despliegue privilegiado hacia {}", target_base.display()));
             }
         } else {
+            let mode = parse_mode(entry.mode.as_deref(), src);
             let status = Command::new("pkexec")
-                .args(["install", "-Dm644", src_path.to_str().unwrap_or(""), target_base.to_str().unwrap_or("")])
+                .args([
+                    "install",
+                    &format!("-Dm{mode:o}"),
+                    src_path.to_str().unwrap_or(""),
+                    target_base.to_str().unwrap_or(""),
+                ])
                 .status()
                 .map_err(|e| format!("pkexec install: {e}"))?;
             if !status.success() {
@@ -246,11 +248,26 @@ fn deploy_repo_entry(repo: &Path, entry: &ComponentDotfile, dry_run: bool) -> Re
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
 
-    let mut count = 0;
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    let listing = String::from_utf8_lossy(&out.stdout);
+    let mut entries: Vec<(&str, String)> = Vec::new();
+    for line in listing.lines() {
         let Some((meta, rel)) = line.split_once('\t') else { continue };
         let git_mode = meta.split_whitespace().next().unwrap_or("100644");
         let rel = rel.trim();
+        if rel == src || rel.starts_with(&format!("{src}/")) {
+            entries.push((git_mode, rel.to_string()));
+        }
+    }
+
+    if dry_run {
+        return Ok(entries.len());
+    }
+
+    let specs: Vec<String> = entries.iter().map(|(_, rel)| format!("HEAD:{rel}")).collect();
+    let blobs = batch_blobs(repo, &specs)?;
+
+    let mut count = 0;
+    for ((git_mode, rel), blob) in entries.into_iter().zip(blobs) {
         let dest = if rel == src {
             target_base.clone()
         } else if let Some(sub) = rel.strip_prefix(&format!("{src}/")) {
@@ -258,34 +275,20 @@ fn deploy_repo_entry(repo: &Path, entry: &ComponentDotfile, dry_run: bool) -> Re
         } else {
             continue;
         };
-        if dry_run {
-            count += 1;
-            continue;
-        }
-        let blob = Command::new("git")
-            .args(["-C", repo.to_str().unwrap_or(""), "show", &format!("HEAD:{rel}")])
-            .output()
-            .map_err(|e| format!("git show: {e}"))?;
-        if !blob.status.success() {
-            return Err(format!(
-                "git show HEAD:{rel} falló: {}",
-                String::from_utf8_lossy(&blob.stderr).trim()
-            ));
-        }
         if git_mode == "120000" {
-            let target_str = String::from_utf8(blob.stdout).map_err(|e| e.to_string())?;
+            let target_str = String::from_utf8(blob).map_err(|e| e.to_string())?;
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
             let _ = fs::remove_file(&dest);
             std::os::unix::fs::symlink(target_str, &dest).map_err(|e| e.to_string())?;
         } else {
-            let mode = entry
-                .mode
-                .as_deref()
-                .and_then(|m| u32::from_str_radix(m.trim_start_matches("0o"), 8).ok())
-                .unwrap_or(if git_mode == "100755" { 0o755 } else { 0o644 });
-            atomic_write_bytes(&dest, &blob.stdout, mode)?;
+            let mode = if git_mode == "100755" && entry.mode.is_none() {
+                0o755
+            } else {
+                parse_mode(entry.mode.as_deref(), &rel)
+            };
+            atomic_write_bytes(&dest, &blob, mode)?;
         }
         count += 1;
     }
@@ -354,20 +357,28 @@ pub fn run_install_modular(args: InstallArgs) -> Result<(), String> {
     pkgs.sort();
     pkgs.dedup();
 
-    if let Some(helper) = detect_aur_helper(args.aur_helper.as_deref()) {
-        if args.dry_run {
-            println!("  [dry-run] {helper} -S --needed ({} paquetes)", pkgs.len());
-        } else if !pkgs.is_empty() {
-            let mut cmd = Command::new(&helper);
-            cmd.args(["-S", "--needed"]);
-            if args.noconfirm {
-                cmd.arg("--noconfirm");
+    let helper = detect_aur_helper(args.aur_helper.as_deref());
+    if args.dry_run {
+        match &helper {
+            Some(h) => println!("  [dry-run] {h} -S --needed ({} paquetes)", pkgs.len()),
+            None if !pkgs.is_empty() => {
+                println!("  [dry-run] ⚠ sin paru/yay: no se instalarían {} paquetes", pkgs.len());
             }
-            cmd.args(&pkgs);
-            let status = cmd.status().map_err(|e| format!("{helper}: {e}"))?;
-            if !status.success() {
-                return Err(format!("{helper} falló con código {:?}", status.code()));
-            }
+            None => {}
+        }
+    } else if !pkgs.is_empty() {
+        let helper = helper.ok_or(
+            "No se encontró paru ni yay. Instala uno de ellos o pasa --aur-helper para instalar los paquetes del manifiesto",
+        )?;
+        let mut cmd = Command::new(&helper);
+        cmd.args(["-S", "--needed"]);
+        if args.noconfirm {
+            cmd.arg("--noconfirm");
+        }
+        cmd.args(&pkgs);
+        let status = cmd.status().map_err(|e| format!("{helper}: {e}"))?;
+        if !status.success() {
+            return Err(format!("{helper} falló con código {:?}", status.code()));
         }
     }
 

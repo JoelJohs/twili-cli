@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use twili::manifest::DotfileEntry;
 use twili::{desktop, gamer, hypr, install, lyrics, scheme, shell, stats, theme, update, wallpaper};
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,14 +264,6 @@ struct ServiceState {
     active: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
-struct DotfileEntry {
-    source: String,
-    target: String,
-    #[serde(default)]
-    privileged: bool,
-}
-
 #[derive(serde::Serialize)]
 struct DiagnosticCheck {
     category: &'static str,
@@ -398,6 +391,34 @@ pub fn check_wifi_powersave_conf(path: &Path) -> bool {
                 .map(|(k, v)| k.trim() == "wifi.powersave" && v.trim() == "2")
                 .unwrap_or(false)
         })
+}
+
+fn collect_relative_files(root: &Path, base: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&p) else { continue };
+        if meta.is_dir() {
+            collect_relative_files(&p, base, out);
+        } else if let Ok(rel) = p.strip_prefix(base) {
+            out.push(rel.to_path_buf());
+        }
+    }
+}
+
+/// True when the deployed target no longer matches the repo source.
+fn dotfile_differs(repo_src: &Path, target: &Path) -> bool {
+    if repo_src.is_file() {
+        return fs::read(repo_src).ok() != fs::read(target).ok();
+    }
+    if repo_src.is_dir() {
+        let mut rels = Vec::new();
+        collect_relative_files(repo_src, repo_src, &mut rels);
+        return rels.iter().any(|rel| {
+            fs::read(repo_src.join(rel)).ok() != fs::read(target.join(rel)).ok()
+        });
+    }
+    false
 }
 
 fn run_doctor(lang: Lang, json: bool) {
@@ -722,8 +743,8 @@ fn run_doctor(lang: Lang, json: bool) {
             failed.push(c);
             ("✖", "\x1b[31m")
         };
-        let short_item = if c.item.len() > 36 {
-            format!("{}…", &c.item[..35])
+        let short_item = if c.item.chars().count() > 36 {
+            format!("{}…", c.item.chars().take(35).collect::<String>())
         } else {
             c.item.clone()
         };
@@ -761,17 +782,7 @@ fn run_doctor(lang: Lang, json: bool) {
 }
 
 fn find_animated_wallpaper_pid() -> Option<i32> {
-    let entries = fs::read_dir("/proc").ok()?;
-    for entry in entries.flatten() {
-        if let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() {
-            if let Ok(cmdline) = fs::read_to_string(entry.path().join("cmdline")) {
-                if cmdline.contains("skwd-paper") && !cmdline.contains("skwd-paper-still") {
-                    return Some(pid);
-                }
-            }
-        }
-    }
-    None
+    gamer::find_skwd_paper_pid()
 }
 
 fn get_active_workspace_window_count() -> i32 {
@@ -1257,10 +1268,13 @@ fn set_battery_threshold(value: u32, lang: Lang) {
 }
 
 fn run_delta(lang: Lang, json: bool) {
+    let t = |es: &'static str, en: &'static str| -> &'static str {
+        if lang == Lang::En { en } else { es }
+    };
     let manifest_path = match find_manifest() {
         Some(p) => p,
         None => {
-            eprintln!("\x1b[31mError: packages.toml no encontrado\x1b[0m");
+            eprintln!("\x1b[31mError: {}\x1b[0m", t("packages.toml no encontrado", "packages.toml not found"));
             std::process::exit(1);
         }
     };
@@ -1268,14 +1282,14 @@ fn run_delta(lang: Lang, json: bool) {
     let content = match fs::read_to_string(&manifest_path) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("\x1b[31mError leyendo {}: {}\x1b[0m", manifest_path.display(), e);
+            eprintln!("\x1b[31mError {} {}: {}\x1b[0m", t("leyendo", "reading"), manifest_path.display(), e);
             std::process::exit(1);
         }
     };
     let manifest: Manifest = match toml::from_str(&content) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("\x1b[31mError parseando {}: {}\x1b[0m", manifest_path.display(), e);
+            eprintln!("\x1b[31mError {} {}: {}\x1b[0m", t("parseando", "parsing"), manifest_path.display(), e);
             std::process::exit(1);
         }
     };
@@ -1314,13 +1328,18 @@ fn run_delta(lang: Lang, json: bool) {
     }
 
     let mut missing_dotfiles = Vec::new();
-    let divergent_dotfiles: Vec<(String, String)> = Vec::new();
+    let mut divergent_dotfiles: Vec<(String, String)> = Vec::new();
     let mut synced_dotfiles = 0;
 
-    let mut dotfile_entries: Vec<DotfileEntry> = manifest
+    let dots_root = manifest_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let mut dotfile_entries: Vec<(PathBuf, DotfileEntry)> = manifest
         .dotfiles
         .unwrap_or_default()
         .into_values()
+        .map(|e| (dots_root.clone(), e))
         .collect();
 
     let shell_manifest_path = [
@@ -1334,17 +1353,18 @@ fn run_delta(lang: Lang, json: bool) {
     .into_iter()
     .find(|p| p.is_file());
 
-    if let Some(sp) = shell_manifest_path {
-        if let Ok(raw) = fs::read_to_string(&sp) {
+    if let Some(sp) = &shell_manifest_path {
+        if let Ok(raw) = fs::read_to_string(sp) {
             if let Ok(parsed) = toml::from_str::<Manifest>(&raw) {
+                let shell_root = sp.parent().map(Path::to_path_buf).unwrap_or_default();
                 if let Some(df) = parsed.dotfiles {
-                    dotfile_entries.extend(df.into_values());
+                    dotfile_entries.extend(df.into_values().map(|e| (shell_root.clone(), e)));
                 }
             }
         }
     }
 
-    for entry in dotfile_entries {
+    for (repo_root, entry) in dotfile_entries {
         let target_path = update::expand_target_path(&entry.target);
         if entry.privileged && !target_path.exists() {
             continue;
@@ -1352,6 +1372,9 @@ fn run_delta(lang: Lang, json: bool) {
         let (ok, _) = check_materialized(&target_path, lang);
         if ok {
             synced_dotfiles += 1;
+            if dotfile_differs(&repo_root.join(&entry.source), &target_path) {
+                divergent_dotfiles.push((entry.target.clone(), entry.source.clone()));
+            }
         } else {
             missing_dotfiles.push((entry.target.clone(), entry.source.clone()));
         }
@@ -1400,21 +1423,43 @@ fn run_delta(lang: Lang, json: bool) {
 
     let fmt_list = |list: &[String]| -> String {
         if list.is_empty() {
-            "\x1b[2mNinguno\x1b[0m".to_string()
+            format!("\x1b[2m{}\x1b[0m", t("Ninguno", "None"))
         } else {
             list.join(", ")
         }
     };
 
-    println!("  {:<26} {}", "Nuevos Pacman", fmt_list(&missing_pacman));
-    println!("  {:<26} {}", "Nuevos AUR", fmt_list(&missing_aur));
-    println!("  {:<26} {}", "Servicios inactivos", fmt_list(&inactive_services));
-    println!("  {:<26} {}", "Servicios deshabilitados", fmt_list(&disabled_services));
-    println!("  {:<26} {} sincronizados", "Dotfiles enlazados", synced_dotfiles);
-    println!("  {:<26} {} pendientes", "Dotfiles faltantes", missing_dotfiles.len());
-    println!("  {:<26} {} discrepantes", "Dotfiles modificados", divergent_dotfiles.len());
-    println!("  {:<26} {}", "Directorios pendientes", fmt_list(&missing_directories));
+    println!("  {:<26} {}", t("Nuevos Pacman", "New Pacman"), fmt_list(&missing_pacman));
+    println!("  {:<26} {}", t("Nuevos AUR", "New AUR"), fmt_list(&missing_aur));
+    println!("  {:<26} {}", t("Servicios inactivos", "Inactive services"), fmt_list(&inactive_services));
+    println!("  {:<26} {}", t("Servicios deshabilitados", "Disabled services"), fmt_list(&disabled_services));
+    println!(
+        "  {:<26} {} {}",
+        t("Dotfiles enlazados", "Linked dotfiles"),
+        synced_dotfiles,
+        t("sincronizados", "synced")
+    );
+    println!(
+        "  {:<26} {} {}",
+        t("Dotfiles faltantes", "Missing dotfiles"),
+        missing_dotfiles.len(),
+        t("pendientes", "pending")
+    );
+    println!(
+        "  {:<26} {} {}",
+        t("Dotfiles modificados", "Modified dotfiles"),
+        divergent_dotfiles.len(),
+        t("discrepantes", "divergent")
+    );
+    println!("  {:<26} {}", t("Directorios pendientes", "Pending directories"), fmt_list(&missing_directories));
     println!("  {}", "─".repeat(88));
+
+    if !divergent_dotfiles.is_empty() {
+        println!();
+        for (target, _) in &divergent_dotfiles {
+            println!("  \x1b[33m•\x1b[0m {}", target);
+        }
+    }
 
     let has_changes = !missing_pacman.is_empty()
         || !missing_aur.is_empty()
@@ -1811,6 +1856,33 @@ mod guard_tests {
         assert!(super::check_materialized(&file, super::Lang::En).0);
         assert!(!super::check_materialized(&tmp.join("missing.conf"), super::Lang::En).0);
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_dotfile_differs_detects_file_and_dir_changes() {
+        let tmp = std::env::temp_dir().join(format!("twili_delta_{}", std::process::id()));
+        let src = tmp.join("src");
+        let dst = tmp.join("dst");
+        std::fs::create_dir_all(src.join("kitty")).unwrap();
+        std::fs::create_dir_all(dst.join("kitty")).unwrap();
+        std::fs::write(src.join("kitty/kitty.conf"), "font_size 11\n").unwrap();
+        std::fs::write(dst.join("kitty/kitty.conf"), "font_size 11\n").unwrap();
+        assert!(!super::dotfile_differs(&src.join("kitty"), &dst.join("kitty")));
+
+        std::fs::write(dst.join("kitty/kitty.conf"), "font_size 14\n").unwrap();
+        assert!(super::dotfile_differs(&src.join("kitty"), &dst.join("kitty")));
+
+        std::fs::write(dst.join("kitty/kitty.conf"), "font_size 11\n").unwrap();
+        assert!(!super::dotfile_differs(
+            &src.join("kitty/kitty.conf"),
+            &dst.join("kitty/kitty.conf")
+        ));
+        std::fs::remove_file(dst.join("kitty/kitty.conf")).unwrap();
+        assert!(super::dotfile_differs(
+            &src.join("kitty/kitty.conf"),
+            &dst.join("kitty/kitty.conf")
+        ));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

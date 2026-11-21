@@ -102,18 +102,16 @@ fn collect_wallpaper_files(dir: &Path, files: &mut Vec<PathBuf>) {
             let p = entry.path();
             if p.is_dir() {
                 // Ignore hidden directories like .git
-                if !entry
+                let hidden = entry
                     .file_name()
                     .to_str()
                     .map(|s| s.starts_with('.'))
-                    .unwrap_or(false)
-                {
+                    .unwrap_or(false);
+                if !hidden {
                     collect_wallpaper_files(&p, files);
                 }
-            } else if p.is_file() {
-                if is_supported_wallpaper(&p).is_some() {
-                    files.push(p);
-                }
+            } else if p.is_file() && is_supported_wallpaper(&p).is_some() {
+                files.push(p);
             }
         }
     }
@@ -284,6 +282,7 @@ pub fn scan_wallpapers(dir_opt: Option<&Path>) -> Result<Vec<WallpaperEntry>, St
     let start_instant = std::time::Instant::now();
     let default_dir = get_default_wallpapers_dir();
     let scan_dir = dir_opt.unwrap_or(&default_dir);
+    let custom_dir = dir_opt.is_some();
 
     if !scan_dir.is_dir() {
         return Err(format!(
@@ -413,6 +412,20 @@ pub fn scan_wallpapers(dir_opt: Option<&Path>) -> Result<Vec<WallpaperEntry>, St
     }
 
     // Atomic write of catalog JSON
+    // A custom --dir scan only replaces entries inside that directory; keep the rest of the catalog.
+    if custom_dir {
+        let scan_root = scan_dir
+            .canonicalize()
+            .unwrap_or_else(|_| scan_dir.to_path_buf());
+        for (path, entry) in cached_map.drain() {
+            let p = Path::new(&path);
+            let canonical = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+            if !canonical.starts_with(&scan_root) {
+                result_entries.push(entry);
+            }
+        }
+    }
+
     let tmp_path = cache_dir.join(format!("wallpapers.json.tmp.{}", std::process::id()));
     let json_bytes = serde_json::to_vec_pretty(&result_entries).map_err(|e| e.to_string())?;
     fs::write(&tmp_path, json_bytes).map_err(|e| e.to_string())?;
@@ -738,6 +751,35 @@ fn transcode_video(
     Ok(vaapi_success)
 }
 
+/// Returns `dir/name`, or `dir/name-1`, `name-2`... if it already exists,
+/// so ingest never silently overwrites a previous wallpaper.
+fn unique_destination(dir: &Path, file_name: &str) -> PathBuf {
+    let candidate = dir.join(file_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("wallpaper");
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    for i in 1.. {
+        let name = if ext.is_empty() {
+            format!("{stem}-{i}")
+        } else {
+            format!("{stem}-{i}.{ext}")
+        };
+        let p = dir.join(name);
+        if !p.exists() {
+            return p;
+        }
+    }
+    unreachable!()
+}
+
 fn move_file(from: &Path, to: &Path) -> Result<(), String> {
     if let Some(parent) = to.parent() {
         let _ = fs::create_dir_all(parent);
@@ -851,8 +893,12 @@ pub fn ingest_wallpapers(
                 _ => "30",
             };
 
-            let dest_name = format!("{}.mp4", stem);
-            final_dest = dest_dir.join(&dest_name);
+            final_dest = unique_destination(&dest_dir, &format!("{stem}.mp4"));
+            let dest_name = final_dest
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("wallpaper.mp4")
+                .to_string();
 
             if needs_transcode {
                 if !json_output {
@@ -865,7 +911,10 @@ pub fn ingest_wallpapers(
                         if !json_output {
                             println!("  ✓ Transcodificado con éxito ({})", if vaapi { "VA-API" } else { "libx264" });
                         }
-                        let _ = fs::remove_file(raw_file);
+                        // Keep the original instead of deleting it: a bad transcode stays recoverable.
+                        let ingested_dir = source_dir.join(".ingested");
+                        let _ = fs::create_dir_all(&ingested_dir);
+                        let _ = fs::rename(raw_file, ingested_dir.join(&filename));
                     }
                     Err(e) => {
                         summary.errors += 1;
@@ -899,8 +948,12 @@ pub fn ingest_wallpapers(
             }
         } else {
             // Image
-            let dest_name = raw_file.file_name().unwrap();
-            final_dest = dest_dir.join(dest_name);
+            let dest_name = raw_file
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("wallpaper")
+                .to_string();
+            final_dest = unique_destination(&dest_dir, &dest_name);
             if !json_output {
                 println!("[{}/{}] Procesando imagen {}", idx + 1, total, filename);
             }
@@ -1150,9 +1203,10 @@ pub fn pick_random_wallpaper(dir: &Path, monitor_res: Option<(u32, u32)>) -> Res
         return Err(format!("Directorio de wallpapers no existe: {}", dir.display()));
     }
     let mut all_imgs = Vec::new();
-    for entry in fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
-        let p = entry.path();
-        if p.is_file() && matches!(is_supported_wallpaper(&p), Some(("image", _))) {
+    let mut files = Vec::new();
+    collect_wallpaper_files(dir, &mut files);
+    for p in files {
+        if matches!(is_supported_wallpaper(&p), Some(("image", _))) {
             all_imgs.push(p);
         }
     }
@@ -1195,7 +1249,14 @@ pub fn print_wallpaper_scheme(target_path: &Path, no_smart: bool) -> Result<(), 
     } else {
         "dark".into()
     };
-    let json = theme::generate_palette_preview(&canonical, &mode)?;
+    let (kind, _) = is_supported_wallpaper(&canonical)
+        .ok_or_else(|| format!("Formato no soportado para wallpaper: {}", canonical.display()))?;
+    let source = if kind == "video" {
+        theme::extract_thumbnail_if_animated(&canonical)
+    } else {
+        canonical.clone()
+    };
+    let json = theme::generate_palette_preview(&source, &mode)?;
     println!(
         "{}",
         serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?
@@ -1205,7 +1266,7 @@ pub fn print_wallpaper_scheme(target_path: &Path, no_smart: bool) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_wallhaven_search_json, pick_random_wallpaper, wallhaven_dest_path};
+    use super::{parse_wallhaven_search_json, pick_random_wallpaper, unique_destination, wallhaven_dest_path};
 
     #[test]
     fn test_parse_wallhaven_search_json() {
@@ -1245,5 +1306,17 @@ mod tests {
         // Monitor 1920x1080 -> 80% threshold is 1536x864 -> only large.png qualifies
         let chosen = pick_random_wallpaper(tmp.path(), Some((1920, 1080))).unwrap();
         assert_eq!(chosen, large);
+    }
+
+    #[test]
+    fn test_unique_destination_never_overwrites() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = unique_destination(tmp.path(), "wall.mp4");
+        assert_eq!(first, tmp.path().join("wall.mp4"));
+        std::fs::write(&first, b"x").unwrap();
+
+        let second = unique_destination(tmp.path(), "wall.mp4");
+        assert_eq!(second, tmp.path().join("wall-1.mp4"));
+        assert!(!second.exists());
     }
 }

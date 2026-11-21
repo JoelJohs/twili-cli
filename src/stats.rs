@@ -229,18 +229,41 @@ fn read_mem_info() -> (u64, u64, u64, u32) {
 }
 
 pub fn parse_network(content: &str) -> (u64, u64, String) {
-    for line in content.lines().skip(2) {
+    parse_network_with(content, default_route_iface().as_deref())
+}
+
+fn default_route_iface() -> Option<String> {
+    let content = fs::read_to_string("/proc/net/route").ok()?;
+    for line in content.lines().skip(1) {
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if !parts.is_empty() {
-            let iface = parts[0].trim_end_matches(':');
-            if iface != "lo" && parts.len() >= 10 {
-                let rx: u64 = parts[1].parse().unwrap_or(0);
-                let tx: u64 = parts[9].parse().unwrap_or(0);
-                return (rx, tx, iface.to_string());
-            }
+        if parts.len() > 2 && parts[1] == "00000000" {
+            return Some(parts[0].to_string());
         }
     }
-    (0, 0, "wlan0".into())
+    None
+}
+
+fn parse_network_with(content: &str, preferred: Option<&str>) -> (u64, u64, String) {
+    let mut fallback = None;
+    for line in content.lines().skip(2) {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 10 {
+            continue;
+        }
+        let iface = parts[0].trim_end_matches(':');
+        if iface == "lo" {
+            continue;
+        }
+        let rx: u64 = parts[1].parse().unwrap_or(0);
+        let tx: u64 = parts[9].parse().unwrap_or(0);
+        if preferred == Some(iface) {
+            return (rx, tx, iface.to_string());
+        }
+        if fallback.is_none() {
+            fallback = Some((rx, tx, iface.to_string()));
+        }
+    }
+    fallback.unwrap_or((0, 0, "wlan0".into()))
 }
 
 fn read_network() -> (u64, u64, String) {
@@ -308,9 +331,9 @@ fn read_disks() -> Vec<DiskStats> {
 
 pub fn collect_stats() -> HardwareStats {
     let (cpu_total, cpu_idle) = read_proc_stat();
-    let cpu_temp = find_hwmon_temp("k10temp").max(read_temp("/sys/class/hwmon/hwmon5/temp1_input"));
-    let igpu_temp = find_hwmon_temp("amdgpu").max(read_temp("/sys/class/hwmon/hwmon4/temp1_input"));
-    let nvme_temp = find_hwmon_temp("nvme").max(read_temp("/sys/class/hwmon/hwmon3/temp1_input"));
+    let cpu_temp = find_hwmon_temp("k10temp");
+    let igpu_temp = find_hwmon_temp("amdgpu");
+    let nvme_temp = find_hwmon_temp("nvme");
     let (fan1, fan2) = find_fans();
     let (igpu_pct, igpu_freq) = read_igpu_stats();
     let freq = read_cpu_freq();
@@ -384,6 +407,23 @@ wlp1s0: 987654321   1000    0    0    0     0          0         0 123456789    
         assert_eq!(iface, "wlp1s0");
         assert_eq!(rx, 987654321);
         assert_eq!(tx, 123456789);
+    }
+
+    #[test]
+    fn test_parse_network_prefers_default_route_over_bridges() {
+        let sample = "\
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0
+docker0: 111 1 0 0 0 0 0 0 222 2 0 0 0 0 0 0
+wlp1s0: 333 1 0 0 0 0 0 0 444 2 0 0 0 0 0 0
+";
+        let (rx, tx, iface) = parse_network_with(sample, Some("wlp1s0"));
+        assert_eq!((rx, tx, iface.as_str()), (333, 444, "wlp1s0"));
+
+        // Without a default route, the old behaviour (first non-lo) is kept.
+        let (_, _, iface) = parse_network_with(sample, None);
+        assert_eq!(iface, "docker0");
     }
 
     #[test]

@@ -83,7 +83,13 @@ pub fn acquire_theme_lock() -> Option<ThemeLockGuard> {
     if let Some(p) = lock_path.parent() {
         let _ = fs::create_dir_all(p);
     }
-    let file = File::options().create(true).read(true).write(true).open(&lock_path).ok()?;
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .ok()?;
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
     if rc == 0 {
         Some(ThemeLockGuard { _file: file })
@@ -649,26 +655,26 @@ pub fn get_standard_terminal_palette(mode: &str) -> HashMap<&'static str, &'stat
 }
 
 fn find_templates_dir() -> PathBuf {
-    let mut dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    loop {
-        let cand = dir.join("templates");
-        if cand.is_dir() {
-            return cand;
-        }
-        let cand_legacy = dir.join("src").join("twili").join("theme").join("templates");
-        if cand_legacy.is_dir() {
-            return cand_legacy;
-        }
-        if !dir.pop() {
-            break;
-        }
-    }
     let state_templates = get_state_dir()
         .parent()
         .map(|p| p.join("repos").join("twili-cli").join("templates"));
-    if let Some(st) = state_templates {
-        if st.is_dir() {
-            return st;
+    if let Some(p) = state_templates.filter(|p| p.is_dir()) {
+        return p;
+    }
+    // Dev builds: only accept `target/{debug,release}/twili -> ../templates`.
+    // Never walk the caller's working directory, which could belong to another project.
+    if let Ok(exe) = std::env::current_exe() {
+        let target_dir = exe.parent().and_then(|p| p.parent());
+        if target_dir
+            .and_then(|p| p.file_name())
+            .is_some_and(|n| n.to_string_lossy() == "target")
+        {
+            let cand = target_dir
+                .and_then(|p| p.parent())
+                .map(|p| p.join("templates"));
+            if let Some(p) = cand.filter(|p| p.is_dir()) {
+                return p;
+            }
         }
     }
     PathBuf::from("/usr/share/twili/templates")
@@ -729,6 +735,14 @@ pub fn generate_blurred_to(src_str: &str, out_filename: &str) -> String {
     if let Some(parent) = out_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    // Reuse a blur that is already newer than the source image.
+    if let (Ok(src_meta), Ok(out_meta)) = (fs::metadata(src_path), fs::metadata(&out_path)) {
+        if let (Ok(src_time), Ok(out_time)) = (src_meta.modified(), out_meta.modified()) {
+            if out_time >= src_time {
+                return out_path.to_string_lossy().into_owned();
+            }
+        }
+    }
     if let Ok(img) = image::open(src_path) {
         let scaled = if img.width() > 1920 {
             img.thumbnail(1920, 1080)
@@ -785,8 +799,8 @@ pub fn read_lock_preset() -> String {
     "notch-frame".to_string()
 }
 
-fn read_configured_fonts(config_home: &Path) -> (String, String) {
-    let cfg_path = config_home.join("twili").join("config.json");
+fn read_configured_fonts(state_home: &Path) -> (String, String) {
+    let cfg_path = state_home.join("twili").join("config.json");
     if let Ok(raw) = fs::read_to_string(cfg_path) {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
             let ui = val
@@ -929,7 +943,11 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
     let sddm_is_video = matches!(sddm_ext.as_str(), "mp4" | "webm" | "mkv");
     let (sddm_background, sddm_blurred_background) = if let Some(ref sp) = sddm_src_path {
         let resolved_sddm_img = resolve_lock_wallpaper(sp);
-        let blurred = generate_blurred_to(&resolved_sddm_img, "sddm_wallpaper_blurred.png");
+        let blurred = if resolved_sddm_img == raw_lock_wallpaper {
+            lock_wallpaper.clone()
+        } else {
+            generate_blurred_to(&resolved_sddm_img, "sddm_wallpaper_blurred.png")
+        };
         let sharp = if sddm_is_video {
             format!("background.{}", sddm_ext)
         } else if Path::new(&resolved_sddm_img).is_file() {
@@ -942,7 +960,7 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         ("background.png".to_string(), "background_blurred.png".to_string())
     };
     let lock_preset = read_lock_preset();
-    let (ui_font, mono_font) = read_configured_fonts(&config_home);
+    let (ui_font, mono_font) = read_configured_fonts(&state_home);
     let home_dir = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     let has_face = PathBuf::from(&home_dir).join(".face").is_file();
 
@@ -1273,6 +1291,8 @@ pub fn generate_palette_preview(img_path: &Path, mode_arg: &str) -> Result<serde
             resolved_mode,
             "-j",
             "hex",
+            "--source-color-index",
+            "0",
         ])
         .output()
         .map_err(|e| format!("Fallo al ejecutar matugen: {e}"))?;
@@ -1326,6 +1346,22 @@ pub fn set_theme_mode(mode: &str) -> Result<ThemeState, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_read_configured_fonts_reads_state_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state_home = tmp.path();
+        std::fs::create_dir_all(state_home.join("twili")).unwrap();
+        std::fs::write(
+            state_home.join("twili/config.json"),
+            r#"{"uiFontFamily":"Inter","monoFontFamily":"JetBrains Mono"}"#,
+        )
+        .unwrap();
+
+        let (ui, mono) = read_configured_fonts(state_home);
+        assert_eq!(ui, "Inter");
+        assert_eq!(mono, "JetBrains Mono");
+    }
 
     #[test]
     fn test_ensure_wcag_contrast_dark_mode() {
@@ -1409,7 +1445,7 @@ mod tests {
             hex_to_rgb(&refined_dark).2,
         );
         assert!(s_dark >= 0.30, "Dark mode accent saturation {} should be >= 0.30", s_dark);
-        assert!(l_dark >= 0.70 && l_dark <= 0.85, "Dark mode accent lightness {} should be in [0.70, 0.85]", l_dark);
+        assert!((0.70..=0.85).contains(&l_dark), "Dark mode accent lightness {} should be in [0.70, 0.85]", l_dark);
 
         // Blinding neon accent should be clamped to avoid eye strain
         let neon = "#00ffff"; // 100% saturation
