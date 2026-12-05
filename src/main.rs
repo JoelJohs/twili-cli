@@ -992,9 +992,7 @@ fn run_guard() {
                 *is_p = true;
                 *last_pid = Some(pid);
             } else if !paused && !gamer_active && *is_p {
-                unsafe {
-                    libc::kill(pid, libc::SIGCONT);
-                }
+                gamer::resume_skwd_paper(pid);
                 *is_p = false;
                 *last_pid = None;
             }
@@ -1062,9 +1060,7 @@ fn run_guard() {
 
     if is_paused && !gamer::is_gamer_mode_active() {
         if let Some(pid) = last_paused_pid {
-            unsafe {
-                libc::kill(pid, libc::SIGCONT);
-            }
+            gamer::resume_skwd_paper(pid);
         }
     }
 }

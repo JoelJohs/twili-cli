@@ -78,6 +78,14 @@ pub fn find_skwd_paper_pid() -> Option<i32> {
     None
 }
 
+pub fn resume_skwd_paper(pid: i32) {
+    unsafe {
+        libc::kill(pid, libc::SIGCONT);
+    }
+    // SIGCONT leaves skwd-paper's monotonic VideoSource clock stale, causing fast-forward catch-up.
+    let _ = Command::new("skwd").args(["wall", "restore"]).status();
+}
+
 pub fn get_current_power_profile() -> String {
     let out = Command::new("powerprofilesctl").arg("get").output();
     if let Ok(output) = out {
@@ -197,12 +205,10 @@ pub fn gamer_off() -> Result<GamerState, String> {
         .args(["set", &restore_profile])
         .status();
 
-    // 3. Reanudar wallpaper pausado (SIGCONT)
+    // 3. Reanudar wallpaper pausado sin desfase de reloj (SIGCONT + restore)
     let pid_to_resume = current_state.paused_wallpaper_pid.or_else(find_skwd_paper_pid);
     if let Some(pid) = pid_to_resume {
-        unsafe {
-            libc::kill(pid, libc::SIGCONT);
-        }
+        resume_skwd_paper(pid);
     }
 
     let new_state = GamerState {
