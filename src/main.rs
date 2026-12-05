@@ -177,6 +177,12 @@ pub enum WallpaperCommands {
         #[arg(short = 'N', long)]
         no_smart: bool,
     },
+    /// Pause active mpvpaper wallpaper via IPC
+    Pause,
+    /// Resume active mpvpaper wallpaper via IPC (only if active workspace has no windows and gamer mode is off)
+    Resume,
+    /// Restore last active wallpaper in mpvpaper
+    Restore,
     /// Search wallpapers on Wallhaven public API
     Search {
         /// Search query
@@ -781,10 +787,6 @@ fn run_doctor(lang: Lang, json: bool) {
     }
 }
 
-fn find_animated_wallpaper_pid() -> Option<i32> {
-    gamer::find_skwd_paper_pid()
-}
-
 fn get_active_workspace_window_count() -> i32 {
     let out = Command::new("hyprctl")
         .args(["activeworkspace", "-j"])
@@ -977,25 +979,16 @@ fn run_guard() {
     });
 
     let mut is_paused = false;
-    let mut last_paused_pid: Option<i32> = None;
 
-    let set_state = |paused: bool, is_p: &mut bool, last_pid: &mut Option<i32>| {
-        let gamer_active = gamer::is_gamer_mode_active();
-        if let Some(pid) = find_animated_wallpaper_pid() {
-            if Some(pid) != *last_pid {
-                *is_p = false;
-            }
-            if (paused || gamer_active) && !*is_p {
-                unsafe {
-                    libc::kill(pid, libc::SIGSTOP);
-                }
-                *is_p = true;
-                *last_pid = Some(pid);
-            } else if !paused && !gamer_active && *is_p {
-                gamer::resume_skwd_paper(pid);
-                *is_p = false;
-                *last_pid = None;
-            }
+    let set_state = |paused: bool, is_p: &mut bool| {
+        let should_pause = paused || gamer::is_gamer_mode_active();
+        if !wallpaper::is_mpvpaper_alive() {
+            let _ = wallpaper::restore_active_wallpaper(should_pause);
+            *is_p = should_pause;
+            return;
+        }
+        if wallpaper::set_mpvpaper_paused(should_pause) {
+            *is_p = should_pause;
         }
     };
 
@@ -1025,7 +1018,7 @@ fn run_guard() {
         backoff_ms = 500;
 
         let initial_windows = get_active_workspace_window_count();
-        set_state(initial_windows > 0, &mut is_paused, &mut last_paused_pid);
+        set_state(initial_windows > 0, &mut is_paused);
 
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
@@ -1044,10 +1037,14 @@ fn run_guard() {
                         || line.starts_with("focusedmon>>")
                     {
                         let windows = get_active_workspace_window_count();
-                        set_state(windows > 0, &mut is_paused, &mut last_paused_pid);
+                        set_state(windows > 0, &mut is_paused);
                     }
                 }
                 Err(ref e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
+                    // Supervisar mpvpaper: si murió inesperadamente, restaurarlo con el estado actual.
+                    if !wallpaper::is_mpvpaper_alive() && wallpaper::load_active_wallpaper().is_some() {
+                        let _ = wallpaper::restore_active_wallpaper(is_paused || gamer::is_gamer_mode_active());
+                    }
                     continue;
                 }
                 Err(e) => {
@@ -1059,9 +1056,7 @@ fn run_guard() {
     }
 
     if is_paused && !gamer::is_gamer_mode_active() {
-        if let Some(pid) = last_paused_pid {
-            gamer::resume_skwd_paper(pid);
-        }
+        wallpaper::set_mpvpaper_paused(false);
     }
 }
 
@@ -1547,6 +1542,21 @@ fn main() {
                         eprintln!("\x1b[31mError:\x1b[0m {}", e);
                         std::process::exit(1);
                     }
+                }
+            }
+            WallpaperCommands::Pause => {
+                wallpaper::set_mpvpaper_paused(true);
+            }
+            WallpaperCommands::Resume => {
+                if get_active_workspace_window_count() == 0 && !gamer::is_gamer_mode_active() {
+                    wallpaper::set_mpvpaper_paused(false);
+                }
+            }
+            WallpaperCommands::Restore => {
+                let should_pause = get_active_workspace_window_count() > 0 || gamer::is_gamer_mode_active();
+                if let Err(e) = wallpaper::restore_active_wallpaper(should_pause) {
+                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                    std::process::exit(1);
                 }
             }
             WallpaperCommands::Search { query, category, purity } => {

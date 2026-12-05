@@ -4,8 +4,11 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io::Write;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,14 +60,31 @@ pub fn get_raw_wallpapers_dir() -> PathBuf {
     PathBuf::from(home).join("Pictures").join("raw")
 }
 
-pub fn get_default_wallpapers_dir() -> PathBuf {
+pub fn get_default_wallpapers_dirs() -> Vec<PathBuf> {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    let user_dir = PathBuf::from(&home).join("Pictures").join("Wallpapers");
-    if user_dir.is_dir() {
-        return user_dir;
-    }
     let data_home = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{home}/.local/share"));
-    PathBuf::from(data_home).join("twili").join("wallpapers")
+    let candidates = [
+        PathBuf::from(&home).join("Pictures").join("Wallpapers"),
+        PathBuf::from(&data_home).join("twili").join("wallpapers"),
+    ];
+    let mut dirs = Vec::new();
+    for dir in candidates {
+        if dir.is_dir() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+pub fn get_default_wallpapers_dir() -> PathBuf {
+    get_default_wallpapers_dirs()
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+            let data_home = std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{home}/.local/share"));
+            PathBuf::from(data_home).join("twili").join("wallpapers")
+        })
 }
 
 pub fn compute_file_id(path: &Path) -> String {
@@ -280,16 +300,24 @@ fn generate_video_thumbnail(video_path: &Path, thumb_path: &Path) -> Result<(), 
 
 pub fn scan_wallpapers(dir_opt: Option<&Path>) -> Result<Vec<WallpaperEntry>, String> {
     let start_instant = std::time::Instant::now();
-    let default_dir = get_default_wallpapers_dir();
-    let scan_dir = dir_opt.unwrap_or(&default_dir);
-    let custom_dir = dir_opt.is_some();
-
-    if !scan_dir.is_dir() {
-        return Err(format!(
-            "El directorio de wallpapers no existe: {}",
-            scan_dir.display()
-        ));
-    }
+    let scan_dirs: Vec<PathBuf> = if let Some(d) = dir_opt {
+        if !d.is_dir() {
+            return Err(format!(
+                "El directorio de wallpapers no existe: {}",
+                d.display()
+            ));
+        }
+        vec![d.to_path_buf()]
+    } else {
+        let dirs = get_default_wallpapers_dirs();
+        if dirs.is_empty() {
+            return Err(format!(
+                "El directorio de wallpapers no existe: {}",
+                get_default_wallpapers_dir().display()
+            ));
+        }
+        dirs
+    };
 
     let cache_dir = get_cache_dir();
     let thumbs_dir = get_thumbs_dir();
@@ -307,8 +335,11 @@ pub fn scan_wallpapers(dir_opt: Option<&Path>) -> Result<Vec<WallpaperEntry>, St
     }
 
     let mut files = Vec::new();
-    collect_wallpaper_files(scan_dir, &mut files);
+    for dir in &scan_dirs {
+        collect_wallpaper_files(dir, &mut files);
+    }
     files.sort();
+    files.dedup();
 
     let mut result_entries = Vec::with_capacity(files.len());
     let mut cached_hits = 0;
@@ -413,10 +444,10 @@ pub fn scan_wallpapers(dir_opt: Option<&Path>) -> Result<Vec<WallpaperEntry>, St
 
     // Atomic write of catalog JSON
     // A custom --dir scan only replaces entries inside that directory; keep the rest of the catalog.
-    if custom_dir {
-        let scan_root = scan_dir
+    if let Some(d) = dir_opt {
+        let scan_root = d
             .canonicalize()
-            .unwrap_or_else(|_| scan_dir.to_path_buf());
+            .unwrap_or_else(|_| d.to_path_buf());
         for (path, entry) in cached_map.drain() {
             let p = Path::new(&path);
             let canonical = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
@@ -456,6 +487,144 @@ pub fn list_wallpapers() -> Result<(), String> {
     let content = fs::read_to_string(&catalog_path).map_err(|e| e.to_string())?;
     println!("{}", content);
     Ok(())
+}
+
+pub fn mpvpaper_socket_path() -> PathBuf {
+    let runtime = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("/tmp/twili-{}", unsafe { libc::getuid() }));
+    PathBuf::from(runtime).join("twili-mpvpaper.sock")
+}
+
+pub fn active_wallpaper_state_path() -> PathBuf {
+    let base = std::env::var("XDG_STATE_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+            PathBuf::from(home).join(".local/state")
+        });
+    base.join("twili").join("active_wallpaper")
+}
+
+pub fn load_active_wallpaper() -> Option<PathBuf> {
+    let raw = fs::read_to_string(active_wallpaper_state_path()).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(trimmed);
+    p.is_file().then_some(p)
+}
+
+pub fn save_active_wallpaper(path: &Path) {
+    let state_path = active_wallpaper_state_path();
+    let payload = format!("{}\n", path.to_string_lossy());
+    let _ = theme::atomic_write_bytes(&state_path, payload.as_bytes(), 0o644);
+}
+
+pub fn send_mpv_ipc(cmd: &serde_json::Value) -> Result<(), String> {
+    let sock = mpvpaper_socket_path();
+    let mut stream = UnixStream::connect(&sock)
+        .map_err(|e| format!("No se pudo conectar a {}: {}", sock.display(), e))?;
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let mut line = serde_json::to_string(cmd).map_err(|e| e.to_string())?;
+    line.push('\n');
+    stream.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+    stream.flush().map_err(|e| e.to_string())
+}
+
+pub fn set_mpvpaper_paused(paused: bool) -> bool {
+    send_mpv_ipc(&serde_json::json!({ "command": ["set_property", "pause", paused] })).is_ok()
+}
+
+pub fn is_mpvpaper_alive() -> bool {
+    send_mpv_ipc(&serde_json::json!({ "command": ["get_property", "pid"] })).is_ok()
+}
+
+pub fn spawn_mpvpaper(path: &Path, start_paused: bool) -> Result<(), String> {
+    let sock = mpvpaper_socket_path();
+    if sock.exists() {
+        let _ = fs::remove_file(&sock);
+    }
+    let mut mpv_opts = format!(
+        "no-audio loop-file=inf image-display-duration=inf hwdec=auto-safe keep-open=yes input-ipc-server={}",
+        sock.to_string_lossy()
+    );
+    if start_paused {
+        mpv_opts.push_str(" pause=yes");
+    }
+
+    Command::new("mpvpaper")
+        .args(["-o", &mpv_opts, "*", &path.to_string_lossy()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Error al lanzar mpvpaper: {}", e))?;
+
+    for _ in 0..20 {
+        if sock.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+pub fn apply_mpvpaper(path: &Path, start_paused: bool) -> Result<(), String> {
+    let load_cmd = serde_json::json!({
+        "command": ["loadfile", path.to_string_lossy(), "replace"]
+    });
+    if send_mpv_ipc(&load_cmd).is_ok() {
+        let _ = set_mpvpaper_paused(start_paused);
+        return Ok(());
+    }
+    spawn_mpvpaper(path, start_paused)
+}
+
+pub fn restore_active_wallpaper(start_paused: bool) -> Result<PathBuf, String> {
+    let path = load_active_wallpaper().or_else(|| {
+        let content = fs::read_to_string(get_catalog_file()).ok()?;
+        let entries: Vec<WallpaperEntry> = serde_json::from_str(&content).ok()?;
+        entries
+            .into_iter()
+            .map(|e| PathBuf::from(e.path))
+            .find(|p| p.is_file())
+    });
+    let target = path.ok_or_else(|| "No hay wallpaper activo ni catálogo disponible para restaurar".to_string())?;
+    apply_mpvpaper(&target, start_paused)?;
+    Ok(target)
+}
+
+fn resolve_preview_for_transition(path: &Path) -> Option<PathBuf> {
+    if let Some((kind, _)) = is_supported_wallpaper(path) {
+        if kind != "video" && path.is_file() {
+            return Some(path.to_path_buf());
+        }
+        let thumb = get_thumbs_dir().join(format!("{}.webp", compute_file_id(path)));
+        if thumb.is_file() {
+            return Some(thumb);
+        }
+    }
+    let fallback = get_cache_dir().join("lock_wallpaper.png");
+    fallback.is_file().then_some(fallback)
+}
+
+fn trigger_quickshell_transition(prev_wallpaper: Option<&Path>) {
+    let prev_img = prev_wallpaper
+        .and_then(resolve_preview_for_transition)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let _ = Command::new("quickshell")
+        .args(["ipc", "call", "wallpapers", "transition", &prev_img])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 pub fn set_wallpaper(
@@ -500,28 +669,15 @@ pub fn set_wallpaper(
         matching_entry.as_ref().map(|e| e.suggested_scheme.as_str())
     });
 
-    // 1. Dispatch to skwd wall apply
-    let wall_type = if kind == "video" { "video" } else { "static" };
-    let json_payload = serde_json::json!({
-        "path": canonical.to_string_lossy(),
-        "type": wall_type,
-    })
-    .to_string();
+    // 1. Dispara transición suave en Quickshell y aplica el fondo vía mpvpaper IPC
+    let prev_wallpaper = load_active_wallpaper();
+    trigger_quickshell_transition(prev_wallpaper.as_deref());
 
-    let skwd_status = Command::new("skwd")
-        .args(["wall", "apply", &json_payload])
-        .status();
-
-    match skwd_status {
-        Ok(s) if s.success() => {
-            eprintln!("skwd: Fondo aplicado correctamente ({})", wall_type);
-        }
-        Ok(s) => {
-            eprintln!("skwd advierte: código de salida {:?}", s.code());
-        }
-        Err(e) => {
-            eprintln!("Advertencia: no se pudo invocar skwd: {}", e);
-        }
+    if let Err(e) = apply_mpvpaper(&canonical, false) {
+        eprintln!("Advertencia mpvpaper: {}", e);
+    } else {
+        save_active_wallpaper(&canonical);
+        eprintln!("mpvpaper: Fondo aplicado correctamente ({})", kind);
     }
 
     // 2. Theming: Use thumbnail if video (never raw video), or original path if static image

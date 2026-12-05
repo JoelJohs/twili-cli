@@ -64,28 +64,6 @@ pub fn is_gamer_mode_active() -> bool {
     load_gamer_state().active
 }
 
-pub fn find_skwd_paper_pid() -> Option<i32> {
-    let entries = fs::read_dir("/proc").ok()?;
-    for entry in entries.flatten() {
-        if let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() {
-            if let Ok(cmdline) = fs::read_to_string(entry.path().join("cmdline")) {
-                if cmdline.contains("skwd-paper") && !cmdline.contains("skwd-paper-still") {
-                    return Some(pid);
-                }
-            }
-        }
-    }
-    None
-}
-
-pub fn resume_skwd_paper(pid: i32) {
-    unsafe {
-        libc::kill(pid, libc::SIGCONT);
-    }
-    // SIGCONT leaves skwd-paper's monotonic VideoSource clock stale, causing fast-forward catch-up.
-    let _ = Command::new("skwd").args(["wall", "restore"]).status();
-}
-
 pub fn get_current_power_profile() -> String {
     let out = Command::new("powerprofilesctl").arg("get").output();
     if let Ok(output) = out {
@@ -141,14 +119,9 @@ pub fn gamer_on() -> Result<GamerState, String> {
     }
 
     let prev_profile = get_current_power_profile();
-    let wallpaper_pid = find_skwd_paper_pid();
 
-    // 1. Congelar wallpaper animado inmediatamente (SIGSTOP) para liberar GPU
-    if let Some(pid) = wallpaper_pid {
-        unsafe {
-            libc::kill(pid, libc::SIGSTOP);
-        }
-    }
+    // 1. Pausar wallpaper animado nativamente por IPC de mpvpaper para liberar GPU
+    crate::wallpaper::set_mpvpaper_paused(true);
 
     // 2. Apagar efectos pesados del compositor atómicamente por socket IPC
     apply_hyprland_gamer_mode(true);
@@ -173,7 +146,7 @@ pub fn gamer_on() -> Result<GamerState, String> {
     let new_state = GamerState {
         active: true,
         previous_profile: prev_profile,
-        paused_wallpaper_pid: wallpaper_pid,
+        paused_wallpaper_pid: None,
     };
 
     // 4. Guardar snapshot del estado atómicamente en $XDG_RUNTIME_DIR/twili-gamer.state
@@ -205,11 +178,8 @@ pub fn gamer_off() -> Result<GamerState, String> {
         .args(["set", &restore_profile])
         .status();
 
-    // 3. Reanudar wallpaper pausado sin desfase de reloj (SIGCONT + restore)
-    let pid_to_resume = current_state.paused_wallpaper_pid.or_else(find_skwd_paper_pid);
-    if let Some(pid) = pid_to_resume {
-        resume_skwd_paper(pid);
-    }
+    // 3. Reanudar wallpaper nativamente por IPC de mpvpaper (mismo frame, 1x)
+    crate::wallpaper::set_mpvpaper_paused(false);
 
     let new_state = GamerState {
         active: false,
