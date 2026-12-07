@@ -782,71 +782,92 @@ pub fn read_sddm_wallpaper_path(state_home: &Path) -> Option<PathBuf> {
     if cand.is_file() { Some(cand) } else { None }
 }
 
-/// Resolves the active Zen Browser profile directory from `<zen_dir>/profiles.ini`.
+/// Resolves the active Zen Browser profile directory from `<zen_dir>/profiles.ini`,
+/// falling back to subdirectories containing `prefs.js` (preferring `Default`/`release`).
 pub fn resolve_zen_profile_dir(zen_dir: &Path) -> Option<PathBuf> {
-    let raw = fs::read_to_string(zen_dir.join("profiles.ini")).ok()?;
-    let mut section = String::new();
-    let mut install_default: Option<PathBuf> = None;
-    let mut default_profile: Option<PathBuf> = None;
-    let mut first_profile: Option<PathBuf> = None;
+    if let Ok(raw) = fs::read_to_string(zen_dir.join("profiles.ini")) {
+        let mut section = String::new();
+        let mut install_default: Option<PathBuf> = None;
+        let mut default_profile: Option<PathBuf> = None;
+        let mut first_profile: Option<PathBuf> = None;
 
-    let mut cur_path: Option<String> = None;
-    let mut cur_relative = true;
-    let mut cur_default = false;
+        let mut cur_path: Option<String> = None;
+        let mut cur_relative = true;
+        let mut cur_default = false;
 
-    let flush_profile = |sec: &str,
-                         path: &mut Option<String>,
-                         rel: &mut bool,
-                         def: &mut bool,
-                         def_slot: &mut Option<PathBuf>,
-                         first_slot: &mut Option<PathBuf>| {
-        if sec.starts_with("Profile") {
-            if let Some(p) = path.take() {
-                let resolved = if *rel { zen_dir.join(&p) } else { PathBuf::from(&p) };
-                if resolved.is_dir() {
-                    if *def && def_slot.is_none() {
-                        *def_slot = Some(resolved.clone());
-                    }
-                    if first_slot.is_none() {
-                        *first_slot = Some(resolved);
+        let flush_profile = |sec: &str,
+                             path: &mut Option<String>,
+                             rel: &mut bool,
+                             def: &mut bool,
+                             def_slot: &mut Option<PathBuf>,
+                             first_slot: &mut Option<PathBuf>| {
+            if sec.starts_with("Profile") {
+                if let Some(p) = path.take() {
+                    let resolved = if *rel { zen_dir.join(&p) } else { PathBuf::from(&p) };
+                    if resolved.is_dir() {
+                        if *def && def_slot.is_none() {
+                            *def_slot = Some(resolved.clone());
+                        }
+                        if first_slot.is_none() {
+                            *first_slot = Some(resolved);
+                        }
                     }
                 }
             }
-        }
-        *path = None;
-        *rel = true;
-        *def = false;
-    };
+            *path = None;
+            *rel = true;
+            *def = false;
+        };
 
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-            continue;
-        }
-        if let Some(sec) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            flush_profile(&section, &mut cur_path, &mut cur_relative, &mut cur_default, &mut default_profile, &mut first_profile);
-            section = sec.trim().to_string();
-            continue;
-        }
-        let Some((k, v)) = trimmed.split_once('=') else { continue };
-        let (key, val) = (k.trim(), v.trim());
-        if section.starts_with("Install") && key == "Default" && !val.is_empty() && install_default.is_none() {
-            let cand = zen_dir.join(val);
-            if cand.is_dir() {
-                install_default = Some(cand);
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+                continue;
             }
-        } else if section.starts_with("Profile") {
-            match key {
-                "Path" if !val.is_empty() => cur_path = Some(val.to_string()),
-                "IsRelative" => cur_relative = val != "0",
-                "Default" => cur_default = val == "1",
-                _ => {}
+            if let Some(sec) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                flush_profile(&section, &mut cur_path, &mut cur_relative, &mut cur_default, &mut default_profile, &mut first_profile);
+                section = sec.trim().to_string();
+                continue;
             }
+            let Some((k, v)) = trimmed.split_once('=') else { continue };
+            let (key, val) = (k.trim(), v.trim());
+            if section.starts_with("Install") && key == "Default" && !val.is_empty() && install_default.is_none() {
+                let cand = zen_dir.join(val);
+                if cand.is_dir() {
+                    install_default = Some(cand);
+                }
+            } else if section.starts_with("Profile") {
+                match key {
+                    "Path" if !val.is_empty() => cur_path = Some(val.to_string()),
+                    "IsRelative" => cur_relative = val != "0",
+                    "Default" => cur_default = val == "1",
+                    _ => {}
+                }
+            }
+        }
+        flush_profile(&section, &mut cur_path, &mut cur_relative, &mut cur_default, &mut default_profile, &mut first_profile);
+
+        if let Some(found) = install_default.or(default_profile).or(first_profile) {
+            return Some(found);
         }
     }
-    flush_profile(&section, &mut cur_path, &mut cur_relative, &mut cur_default, &mut default_profile, &mut first_profile);
 
-    install_default.or(default_profile).or(first_profile)
+    // Fallback when profiles.ini is absent or points to missing dirs: scan for prefs.js
+    let mut candidates: Vec<PathBuf> = fs::read_dir(zen_dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && p.join("prefs.js").is_file())
+        .collect();
+    candidates.sort();
+    candidates
+        .iter()
+        .find(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+            name.contains("default") || name.contains("release")
+        })
+        .cloned()
+        .or_else(|| candidates.into_iter().next())
 }
 
 pub fn read_lock_preset() -> String {
@@ -992,11 +1013,14 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         TemplateTarget { name: "zed", rel_path: "extras/zed.json", out_path: config_home.join("zed/themes/twili.json"), embedded: Some("{\"name\":\"Twili\",\"themes\":[{\"name\":\"Twili\",\"appearance\":\"{{ mode }}\",\"style\":{\"background\":\"{{ colors.background }}\",\"text\":\"{{ colors.on_surface }}\"}}]}\n"), only_if_parent_exists: true },
         TemplateTarget { name: "qtengine", rel_path: "extras/qtengine.json", out_path: config_home.join("qtengine/theme.json"), embedded: Some("{\"palette\":{\"window\":\"{{ colors.background }}\",\"windowText\":\"{{ colors.on_surface }}\",\"highlight\":\"{{ colors.primary }}\"}}\n"), only_if_parent_exists: true },
     ];
-    if let Some(zen_profile) = resolve_zen_profile_dir(&PathBuf::from(&home_dir).join(".zen")) {
+    let zen_bases = [config_home.join("zen"), PathBuf::from(&home_dir).join(".zen")];
+    if let Some(zen_profile) = zen_bases.iter().find_map(|b| resolve_zen_profile_dir(b)) {
+        let chrome_dir = zen_profile.join("chrome");
+        let _ = fs::create_dir_all(&chrome_dir);
         targets.push(TemplateTarget {
             name: "zen",
             rel_path: "zen/userChrome.css.j2",
-            out_path: zen_profile.join("chrome").join("userChrome.css"),
+            out_path: chrome_dir.join("userChrome.css"),
             embedded: Some(include_str!("../templates/zen/userChrome.css.j2")),
             only_if_parent_exists: false,
         });
