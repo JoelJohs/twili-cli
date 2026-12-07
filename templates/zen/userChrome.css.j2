@@ -28,6 +28,9 @@
   --arrowpanel-background: var(--twili-surface-elevated) !important;
   --arrowpanel-color: var(--twili-text) !important;
   --arrowpanel-border-color: var(--twili-border) !important;
+  --panel-background: var(--twili-surface-elevated) !important;
+  --panel-color: var(--twili-text) !important;
+  --panel-border-color: var(--twili-border) !important;
   --urlbar-box-bgcolor: var(--twili-surface-elevated) !important;
   --urlbar-box-text-color: var(--twili-text) !important;
   --focus-outline-color: var(--twili-accent) !important;
@@ -56,6 +59,22 @@ panel {
 .zen-workspace-button,
 menupopup,
 panel {
+  border: 1px solid var(--twili-border) !important;
+  box-shadow: inset 0 1px 0 var(--twili-specular) !important;
+  border-radius: 10px !important;
+}
+
+menupopup,
+panel {
+  --panel-background: var(--twili-surface-elevated) !important;
+  --panel-color: var(--twili-text) !important;
+  --panel-border-color: var(--twili-border) !important;
+}
+
+menupopup::part(content),
+panel::part(content) {
+  background-color: var(--twili-surface-elevated) !important;
+  color: var(--twili-text) !important;
   border: 1px solid var(--twili-border) !important;
   box-shadow: inset 0 1px 0 var(--twili-specular) !important;
   border-radius: 10px !important;
