@@ -782,6 +782,73 @@ pub fn read_sddm_wallpaper_path(state_home: &Path) -> Option<PathBuf> {
     if cand.is_file() { Some(cand) } else { None }
 }
 
+/// Resolves the active Zen Browser profile directory from `<zen_dir>/profiles.ini`.
+pub fn resolve_zen_profile_dir(zen_dir: &Path) -> Option<PathBuf> {
+    let raw = fs::read_to_string(zen_dir.join("profiles.ini")).ok()?;
+    let mut section = String::new();
+    let mut install_default: Option<PathBuf> = None;
+    let mut default_profile: Option<PathBuf> = None;
+    let mut first_profile: Option<PathBuf> = None;
+
+    let mut cur_path: Option<String> = None;
+    let mut cur_relative = true;
+    let mut cur_default = false;
+
+    let flush_profile = |sec: &str,
+                         path: &mut Option<String>,
+                         rel: &mut bool,
+                         def: &mut bool,
+                         def_slot: &mut Option<PathBuf>,
+                         first_slot: &mut Option<PathBuf>| {
+        if sec.starts_with("Profile") {
+            if let Some(p) = path.take() {
+                let resolved = if *rel { zen_dir.join(&p) } else { PathBuf::from(&p) };
+                if resolved.is_dir() {
+                    if *def && def_slot.is_none() {
+                        *def_slot = Some(resolved.clone());
+                    }
+                    if first_slot.is_none() {
+                        *first_slot = Some(resolved);
+                    }
+                }
+            }
+        }
+        *path = None;
+        *rel = true;
+        *def = false;
+    };
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if let Some(sec) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            flush_profile(&section, &mut cur_path, &mut cur_relative, &mut cur_default, &mut default_profile, &mut first_profile);
+            section = sec.trim().to_string();
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else { continue };
+        let (key, val) = (k.trim(), v.trim());
+        if section.starts_with("Install") && key == "Default" && !val.is_empty() && install_default.is_none() {
+            let cand = zen_dir.join(val);
+            if cand.is_dir() {
+                install_default = Some(cand);
+            }
+        } else if section.starts_with("Profile") {
+            match key {
+                "Path" if !val.is_empty() => cur_path = Some(val.to_string()),
+                "IsRelative" => cur_relative = val != "0",
+                "Default" => cur_default = val == "1",
+                _ => {}
+            }
+        }
+    }
+    flush_profile(&section, &mut cur_path, &mut cur_relative, &mut cur_default, &mut default_profile, &mut first_profile);
+
+    install_default.or(default_profile).or(first_profile)
+}
+
 pub fn read_lock_preset() -> String {
     let state_home = std::env::var("XDG_STATE_HOME")
         .map(PathBuf::from)
@@ -900,7 +967,8 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         }
     }
 
-    let targets: Vec<TemplateTarget> = vec![
+    let home_dir = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    let mut targets: Vec<TemplateTarget> = vec![
         TemplateTarget { name: "hyprland_lua", rel_path: "hyprland/generated.lua.j2", out_path: config_home.join("hypr/scheme/generated.lua"), embedded: None, only_if_parent_exists: false },
         TemplateTarget { name: "hyprland_conf", rel_path: "hyprland/colors.conf.j2", out_path: config_home.join("hypr/colors.conf"), embedded: None, only_if_parent_exists: false },
         TemplateTarget { name: "kitty", rel_path: "kitty/colors.conf.j2", out_path: config_home.join("kitty/colors.conf"), embedded: None, only_if_parent_exists: false },
@@ -924,6 +992,15 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         TemplateTarget { name: "zed", rel_path: "extras/zed.json", out_path: config_home.join("zed/themes/twili.json"), embedded: Some("{\"name\":\"Twili\",\"themes\":[{\"name\":\"Twili\",\"appearance\":\"{{ mode }}\",\"style\":{\"background\":\"{{ colors.background }}\",\"text\":\"{{ colors.on_surface }}\"}}]}\n"), only_if_parent_exists: true },
         TemplateTarget { name: "qtengine", rel_path: "extras/qtengine.json", out_path: config_home.join("qtengine/theme.json"), embedded: Some("{\"palette\":{\"window\":\"{{ colors.background }}\",\"windowText\":\"{{ colors.on_surface }}\",\"highlight\":\"{{ colors.primary }}\"}}\n"), only_if_parent_exists: true },
     ];
+    if let Some(zen_profile) = resolve_zen_profile_dir(&PathBuf::from(&home_dir).join(".zen")) {
+        targets.push(TemplateTarget {
+            name: "zen",
+            rel_path: "zen/userChrome.css.j2",
+            out_path: zen_profile.join("chrome").join("userChrome.css"),
+            embedded: Some(include_str!("../templates/zen/userChrome.css.j2")),
+            only_if_parent_exists: false,
+        });
+    }
 
     let raw_lock_wallpaper = state
         .wallpaper_path
@@ -961,7 +1038,6 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
     };
     let lock_preset = read_lock_preset();
     let (ui_font, mono_font) = read_configured_fonts(&state_home);
-    let home_dir = std::env::var("HOME").unwrap_or_else(|_| ".".into());
     let has_face = PathBuf::from(&home_dir).join(".face").is_file();
 
     let env = Environment::new();

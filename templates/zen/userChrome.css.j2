@@ -1,0 +1,43 @@
+/* Twili Material 3 — Zen Browser (Vega 3: flat, zero CSS blur) */
+:root {
+  --zen-primary-color: {{ colors.primary }} !important;
+  --zen-colors-primary: {{ colors.surface_container }} !important;
+  --zen-colors-secondary: {{ colors.surface }} !important;
+  --zen-colors-tertiary: {{ colors.background }} !important;
+  --zen-themed-toolbar-bg: {{ colors.surface }} !important;
+  --zen-main-browser-background: {{ colors.background }} !important;
+  --zen-dialog-background: {{ colors.surface_container }} !important;
+  --zen-colors-border: {{ colors.outline }} !important;
+
+  --toolbar-bgcolor: {{ colors.surface }} !important;
+  --toolbar-color: {{ colors.on_surface }} !important;
+  --lwt-text-color: {{ colors.on_surface }} !important;
+  --arrowpanel-background: {{ colors.surface_container }} !important;
+  --arrowpanel-color: {{ colors.on_surface }} !important;
+  --arrowpanel-border-color: {{ colors.outline }} !important;
+  --urlbar-box-bgcolor: {{ colors.surface_container }} !important;
+  --urlbar-box-text-color: {{ colors.on_surface }} !important;
+  --focus-outline-color: {{ colors.primary }} !important;
+}
+
+#navigator-toolbox,
+#zen-appcontent-wrapper,
+#urlbar-background,
+menupopup,
+panel {
+  backdrop-filter: none !important;
+}
+
+#urlbar-background,
+.zen-workspace-button,
+menupopup,
+panel {
+  border: 1px solid {{ colors.outline }} !important;
+  border-radius: 10px !important;
+}
+
+.tabbrowser-tab[selected="true"] .tab-background {
+  background-color: {{ colors.primary }} !important;
+  color: {{ colors.on_primary }} !important;
+  border-radius: 10px !important;
+}
