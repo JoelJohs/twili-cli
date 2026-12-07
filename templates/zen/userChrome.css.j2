@@ -1,9 +1,11 @@
-/* Twili Live GTK Theme — Zen Browser (Vega 3: flat, zero CSS blur)
- * Uses Gecko/GTK CSS system colors so Zen updates live on `twili theme apply`
- * without restarting. Override at ~/.config/twili/templates/zen/userChrome.css.j2 */
+/* Twili Live GTK Glass Theme — Zen Browser (Hyprland compositor blur, zero CSS blur)
+ * Uses Gecko/GTK CSS system colors + per-surface alpha so Zen updates live on `twili theme apply`
+ * without restarting, while videos/images stay 100% solid.
+ * Override at ~/.config/twili/templates/zen/userChrome.css.j2 */
 :root {
   --twili-surface: -moz-dialog;
-  --twili-surface-elevated: color-mix(in srgb, -moz-dialog 92%, CanvasText);
+  --twili-surface-glass: color-mix(in srgb, -moz-dialog 84%, transparent);
+  --twili-surface-elevated: color-mix(in srgb, -moz-dialog 94%, CanvasText);
   --twili-border: color-mix(in srgb, -moz-dialog 82%, CanvasText);
   --twili-text: -moz-dialogtext;
   --twili-accent: AccentColor;
@@ -11,14 +13,15 @@
 
   --zen-primary-color: var(--twili-accent) !important;
   --zen-colors-primary: var(--twili-surface-elevated) !important;
-  --zen-colors-secondary: var(--twili-surface) !important;
-  --zen-colors-tertiary: Canvas !important;
-  --zen-themed-toolbar-bg: var(--twili-surface) !important;
-  --zen-main-browser-background: var(--twili-surface) !important;
+  --zen-colors-secondary: var(--twili-surface-glass) !important;
+  --zen-colors-tertiary: transparent !important;
+  --zen-themed-toolbar-bg: var(--twili-surface-glass) !important;
+  --zen-themed-toolbar-bg-transparent: transparent !important;
+  --zen-main-browser-background: var(--twili-surface-glass) !important;
   --zen-dialog-background: var(--twili-surface-elevated) !important;
   --zen-colors-border: var(--twili-border) !important;
 
-  --toolbar-bgcolor: var(--twili-surface) !important;
+  --toolbar-bgcolor: var(--twili-surface-glass) !important;
   --toolbar-color: var(--twili-text) !important;
   --lwt-text-color: var(--twili-text) !important;
   --arrowpanel-background: var(--twili-surface-elevated) !important;
