@@ -1018,10 +1018,24 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         let chrome_dir = zen_profile.join("chrome");
         let _ = fs::create_dir_all(&chrome_dir);
         targets.push(TemplateTarget {
-            name: "zen",
+            name: "zen_chrome",
             rel_path: "zen/userChrome.css.j2",
             out_path: chrome_dir.join("userChrome.css"),
             embedded: Some(include_str!("../templates/zen/userChrome.css.j2")),
+            only_if_parent_exists: false,
+        });
+        targets.push(TemplateTarget {
+            name: "zen_content",
+            rel_path: "zen/userContent.css.j2",
+            out_path: chrome_dir.join("userContent.css"),
+            embedded: Some(include_str!("../templates/zen/userContent.css.j2")),
+            only_if_parent_exists: false,
+        });
+        targets.push(TemplateTarget {
+            name: "zen_userjs",
+            rel_path: "zen/user.js.j2",
+            out_path: zen_profile.join("user.js"),
+            embedded: Some(include_str!("../templates/zen/user.js.j2")),
             only_if_parent_exists: false,
         });
     }
@@ -1129,6 +1143,10 @@ pub fn reload_all_components(mode: &str) {
         if out.status.success() {
             let cur = String::from_utf8_lossy(&out.stdout).trim().trim_matches('\'').to_string();
             if !cur.is_empty() {
+                // Toggle via empty value so GSettings emits a live reload signal to GTK/Gecko apps.
+                let _ = Command::new("gsettings")
+                    .args(["set", "org.gnome.desktop.interface", "gtk-theme", ""])
+                    .output();
                 let _ = Command::new("gsettings")
                     .args(["set", "org.gnome.desktop.interface", "gtk-theme", &cur])
                     .output();

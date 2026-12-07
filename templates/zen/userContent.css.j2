@@ -1,0 +1,16 @@
+/* Twili Live GTK Theme — Zen internal pages (about:newtab / about:home / about:blank)
+ * Override at ~/.config/twili/templates/zen/userContent.css.j2 */
+@-moz-document url("about:newtab"), url("about:home"), url("about:blank") {
+  :root {
+    --newtab-background-color: -moz-dialog !important;
+    --newtab-background-color-secondary: color-mix(in srgb, -moz-dialog 92%, CanvasText) !important;
+    --newtab-text-primary-color: -moz-dialogtext !important;
+    --newtab-primary-action-background: AccentColor !important;
+    --newtab-primary-action-background-dimmed: color-mix(in srgb, AccentColor 80%, transparent) !important;
+  }
+
+  body {
+    background-color: -moz-dialog !important;
+    color: -moz-dialogtext !important;
+  }
+}
