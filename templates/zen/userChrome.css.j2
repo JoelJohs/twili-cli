@@ -1,27 +1,28 @@
-/* Twili Live GTK Glass Theme — Zen Browser (Hyprland compositor blur, zero CSS blur)
- * Uses Gecko/GTK CSS system colors + per-surface alpha so Zen updates live on `twili theme apply`
- * without restarting, while videos/images stay 100% solid.
+/* Twili Liquid Crystal Theme — Zen Browser (Hyprland compositor blur, zero CSS blur)
+ * Live GTK system colors + 80%/84% depth separation + 1px specular crystal rim.
  * Override at ~/.config/twili/templates/zen/userChrome.css.j2 */
 :root {
   --twili-surface: -moz-dialog;
-  --twili-surface-glass: color-mix(in srgb, -moz-dialog 75%, transparent);
+  --twili-surface-glass: color-mix(in srgb, -moz-dialog 80%, transparent);
+  --twili-surface-chrome: color-mix(in srgb, -moz-dialog 84%, transparent);
   --twili-surface-elevated: color-mix(in srgb, -moz-dialog 94%, CanvasText);
   --twili-border: color-mix(in srgb, -moz-dialog 82%, CanvasText);
+  --twili-specular: color-mix(in srgb, white 16%, transparent);
   --twili-text: -moz-dialogtext;
   --twili-accent: AccentColor;
   --twili-on-accent: AccentColorText;
 
   --zen-primary-color: var(--twili-accent) !important;
   --zen-colors-primary: var(--twili-surface-elevated) !important;
-  --zen-colors-secondary: var(--twili-surface-glass) !important;
+  --zen-colors-secondary: var(--twili-surface-chrome) !important;
   --zen-colors-tertiary: transparent !important;
-  --zen-themed-toolbar-bg: var(--twili-surface-glass) !important;
+  --zen-themed-toolbar-bg: var(--twili-surface-chrome) !important;
   --zen-themed-toolbar-bg-transparent: transparent !important;
-  --zen-main-browser-background: var(--twili-surface-glass) !important;
+  --zen-main-browser-background: var(--twili-surface-chrome) !important;
   --zen-dialog-background: var(--twili-surface-elevated) !important;
   --zen-colors-border: var(--twili-border) !important;
 
-  --toolbar-bgcolor: var(--twili-surface-glass) !important;
+  --toolbar-bgcolor: var(--twili-surface-chrome) !important;
   --toolbar-color: var(--twili-text) !important;
   --lwt-text-color: var(--twili-text) !important;
   --arrowpanel-background: var(--twili-surface-elevated) !important;
@@ -42,6 +43,7 @@ panel {
 
 #tabbrowser-tabpanels {
   background: var(--twili-surface-glass) !important;
+  box-shadow: inset 0 1px 0 var(--twili-specular) !important;
 }
 
 #tabbrowser-tabbox,
@@ -55,11 +57,13 @@ panel {
 menupopup,
 panel {
   border: 1px solid var(--twili-border) !important;
+  box-shadow: inset 0 1px 0 var(--twili-specular) !important;
   border-radius: 10px !important;
 }
 
 .tabbrowser-tab[selected="true"] .tab-background {
   background-color: var(--twili-accent) !important;
   color: var(--twili-on-accent) !important;
+  box-shadow: inset 0 1px 0 var(--twili-specular) !important;
   border-radius: 10px !important;
 }
