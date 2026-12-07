@@ -680,37 +680,18 @@ pub fn set_wallpaper(
         eprintln!("mpvpaper: Fondo aplicado correctamente ({})", kind);
     }
 
-    // 2. Theming: Use thumbnail if video (never raw video), or original path if static image
-    let theme_source = if kind == "video" {
-        let entry_thumb = matching_entry
-            .as_ref()
-            .map(|e| PathBuf::from(&e.thumb))
-            .filter(|p| p.is_file());
-
-        match entry_thumb {
-            Some(p) => p,
-            None => {
-                let id = compute_file_id(&canonical);
-                let thumb_path = get_thumbs_dir().join(format!("{}.webp", id));
-                if !thumb_path.is_file() {
-                    let _ = fs::create_dir_all(get_thumbs_dir());
-                    let _ = generate_video_thumbnail(&canonical, &thumb_path);
-                }
-                if thumb_path.is_file() {
-                    thumb_path
-                } else {
-                    return Err(format!(
-                        "No se pudo generar miniatura para el video: {}",
-                        canonical.display()
-                    ));
-                }
-            }
+    // 2. Ensure thumbnail exists for video (extract_thumbnail_if_animated feeds it to matugen,
+    //    while apply_theme_from_wallpaper keeps the real video path for LockScreen/SDDM).
+    if kind == "video" {
+        let id = compute_file_id(&canonical);
+        let thumb_path = get_thumbs_dir().join(format!("{}.webp", id));
+        if !thumb_path.is_file() {
+            let _ = fs::create_dir_all(get_thumbs_dir());
+            let _ = generate_video_thumbnail(&canonical, &thumb_path);
         }
-    } else {
-        canonical.clone()
-    };
+    }
 
-    crate::theme::apply_theme_from_wallpaper(&theme_source, resolved_mode, resolved_scheme)?;
+    crate::theme::apply_theme_from_wallpaper(&canonical, resolved_mode, resolved_scheme)?;
 
     println!(
         "twili wallpaper set: '{}' aplicado (modo: {}, esquema: {})",
