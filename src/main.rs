@@ -541,6 +541,22 @@ fn run_doctor(lang: Lang, json: bool) {
         }
     }
 
+    // Legacy wallpaper daemon conflict check (replaced by mpvpaper + twili-wallpaper-guard)
+    if is_service_active("skwd-daemon.service") || is_service_enabled("skwd-daemon.service") {
+        checks.push(DiagnosticCheck {
+            category: "services",
+            item: "service:skwd-daemon.service:conflict".into(),
+            expected: "disabled/inactive".into(),
+            actual: "active/enabled".into(),
+            is_ok: false,
+            detail: match lang {
+                Lang::Es => "Servicio legado skwd-daemon.service activo (compite con mpvpaper)".into(),
+                Lang::En => "Legacy skwd-daemon.service is active/enabled (conflicts with mpvpaper)".into(),
+            },
+            remediation: Some("systemctl --user disable --now skwd-daemon.service".into()),
+        });
+    }
+
     // 4. Dotfiles (twili-dots packages.toml + twili manifest.toml)
     let mut dotfile_entries: Vec<DotfileEntry> = manifest
         .dotfiles

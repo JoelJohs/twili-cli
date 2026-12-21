@@ -558,13 +558,17 @@ pub fn spawn_mpvpaper(path: &Path, start_paused: bool) -> Result<(), String> {
         mpv_opts.push_str(" pause=yes");
     }
 
-    Command::new("mpvpaper")
+    let mut child = Command::new("mpvpaper")
         .args(["-o", &mpv_opts, "*", &path.to_string_lossy()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Error al lanzar mpvpaper: {}", e))?;
+    // Reap child on exit so long-running daemons (twili guard) never leave <defunct> zombies
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
 
     for _ in 0..20 {
         if sock.exists() {
@@ -619,12 +623,17 @@ fn trigger_quickshell_transition(prev_wallpaper: Option<&Path>) {
         .and_then(resolve_preview_for_transition)
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
-    let _ = Command::new("quickshell")
+    if let Ok(mut child) = Command::new("quickshell")
         .args(["ipc", "call", "wallpapers", "transition", &prev_img])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
 pub fn set_wallpaper(

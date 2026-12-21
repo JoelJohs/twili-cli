@@ -386,6 +386,9 @@ fn self_update_cli(
     let bin_bytes = fs::read(&built_bin).map_err(|e| e.to_string())?;
     let dest_bin = expand_target_path("$HOME/.local/bin/twili");
     atomic_write_bytes(&dest_bin, &bin_bytes, 0o755)?;
+    let _ = Command::new("systemctl")
+        .args(["--user", "try-restart", "twili-wallpaper-guard.service"])
+        .status();
 
     state.cli_rev = Some(new_rev.to_string());
     save_sync_state(state)?;
@@ -397,6 +400,30 @@ fn self_update_cli(
     }
     let err = cmd.exec();
     Err(format!("Error al re-ejecutar {}: {err}", dest_bin.display()))
+}
+
+fn disable_legacy_skwd_daemon(dry_run: bool) {
+    let active = Command::new("systemctl")
+        .args(["--user", "is-active", "--quiet", "skwd-daemon.service"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let enabled = Command::new("systemctl")
+        .args(["--user", "is-enabled", "--quiet", "skwd-daemon.service"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !active && !enabled {
+        return;
+    }
+    if dry_run {
+        println!("  [dry-run] systemctl --user disable --now skwd-daemon.service");
+    } else {
+        println!("  → Desactivando servicio legado skwd-daemon.service...");
+        let _ = Command::new("systemctl")
+            .args(["--user", "disable", "--now", "skwd-daemon.service"])
+            .status();
+    }
 }
 
 fn run_post_hooks(changed_sources: &[String], dry_run: bool) {
@@ -437,6 +464,8 @@ pub fn run_update(dry_run: bool, force: bool, skip_cli_self_update: bool) -> Res
     let cli_changed = state.cli_rev.as_deref() != Some(remote_cli.as_str());
     let dots_changed = state.dots_rev.as_deref() != Some(remote_dots.as_str());
     let shell_changed = state.shell_rev.as_deref() != Some(remote_shell.as_str());
+
+    disable_legacy_skwd_daemon(dry_run);
 
     if !cli_changed && !dots_changed && !shell_changed && !force {
         println!("Twili ya está actualizado en la última revisión.");
