@@ -558,10 +558,12 @@ fn run_doctor(lang: Lang, json: bool) {
     }
 
     // 4. Dotfiles (twili-dots packages.toml + twili manifest.toml)
-    let mut dotfile_entries: Vec<DotfileEntry> = manifest
+    let dots_root = manifest_path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut dotfile_entries: Vec<(PathBuf, DotfileEntry)> = manifest
         .dotfiles
         .unwrap_or_default()
         .into_values()
+        .map(|e| (dots_root.clone(), e))
         .collect();
 
     let shell_manifest_path = [
@@ -578,34 +580,56 @@ fn run_doctor(lang: Lang, json: bool) {
     if let Some(sp) = shell_manifest_path {
         if let Ok(raw) = fs::read_to_string(&sp) {
             if let Ok(parsed) = toml::from_str::<Manifest>(&raw) {
+                let shell_root = sp.parent().map(Path::to_path_buf).unwrap_or_default();
                 if let Some(df) = parsed.dotfiles {
-                    dotfile_entries.extend(df.into_values());
+                    dotfile_entries.extend(df.into_values().map(|e| (shell_root.clone(), e)));
                 }
             }
         }
     }
 
-    for entry in dotfile_entries {
+    for (repo_root, entry) in dotfile_entries {
         let target_path = update::expand_target_path(&entry.target);
-        if entry.privileged && !target_path.exists() {
-            continue;
-        }
-        let (ok, msg) = check_materialized(&target_path, lang);
+        let (exists_ok, msg) = check_materialized(&target_path, lang);
+        let src_path = repo_root.join(&entry.source);
+        let divergent = exists_ok && src_path.exists() && dotfile_differs(&src_path, &target_path);
+        let ok = exists_ok && !divergent;
+        let actual = if !exists_ok {
+            "missing"
+        } else if divergent {
+            "divergent"
+        } else {
+            "materialized"
+        };
+        let detail = if divergent {
+            match lang {
+                Lang::Es => format!("El contenido en {} difiere del repositorio", target_path.display()),
+                Lang::En => format!("Content at {} differs from repository", target_path.display()),
+            }
+        } else {
+            msg
+        };
+        let remediation = if ok {
+            None
+        } else if entry.privileged {
+            Some(match lang {
+                Lang::Es => "Requiere sincronización privilegiada: ejecuta 'twili install' (pkexec) o 'install.sh'".into(),
+                Lang::En => "Requires privileged sync: run 'twili install' (pkexec) or 'install.sh'".into(),
+            })
+        } else {
+            Some(match lang {
+                Lang::Es => "Ejecuta 'twili update' o 'twili delta' para revisar y sincronizar".into(),
+                Lang::En => "Run 'twili update' or 'twili delta' to inspect and sync".into(),
+            })
+        };
         checks.push(DiagnosticCheck {
             category: "dotfiles",
             item: entry.target.clone(),
             expected: entry.source.clone(),
-            actual: if ok { "materialized".into() } else { "missing".into() },
+            actual: actual.into(),
             is_ok: ok,
-            detail: msg,
-            remediation: if ok {
-                None
-            } else {
-                Some(match lang {
-                    Lang::Es => "Ejecuta 'twili update' o 'install.sh' para desplegar los archivos".into(),
-                    Lang::En => "Run 'twili update' or 'install.sh' to deploy files".into(),
-                })
-            },
+            detail,
+            remediation,
         });
     }
 
@@ -705,7 +729,7 @@ fn run_doctor(lang: Lang, json: bool) {
         remediation: if wifi_ok {
             None
         } else {
-            Some("sudo install -Dm0644 src/networkmanager/wifi-powersave-off.conf /etc/NetworkManager/conf.d/wifi-powersave-off.conf && sudo nmcli general reload".into())
+            Some("twili install --enable-components network  # o: sudo install -Dm0644 \"${XDG_STATE_HOME:-$HOME/.local/state}/twili/repos/twili-dots/networkmanager/wifi-powersave-off.conf\" /etc/NetworkManager/conf.d/wifi-powersave-off.conf && sudo nmcli general reload".into())
         },
     });
 
@@ -1076,6 +1100,24 @@ fn run_guard() {
     }
 }
 
+fn find_battery_dir() -> Option<PathBuf> {
+    let power_supply = Path::new("/sys/class/power_supply");
+    let mut bat_dirs: Vec<PathBuf> = fs::read_dir(power_supply)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|s| s.starts_with("BAT"))
+        })
+        .collect();
+    bat_dirs.sort();
+    bat_dirs
+        .into_iter()
+        .find(|d| d.join("capacity").is_file() || d.join("status").is_file())
+}
+
 fn find_threshold_node() -> Option<PathBuf> {
     let power_supply = Path::new("/sys/class/power_supply");
     if let Ok(entries) = fs::read_dir(power_supply) {
@@ -1127,7 +1169,10 @@ fn persist_threshold(value: u32, node_path: &Path) -> Result<(), String> {
 
 fn show_battery_status(lang: Lang) {
     let node = find_threshold_node();
-    let bat_dir = node.as_ref().and_then(|n| n.parent().map(|p| p.to_path_buf()));
+    let bat_dir = node
+        .as_ref()
+        .and_then(|n| n.parent().map(|p| p.to_path_buf()))
+        .or_else(find_battery_dir);
 
     let capacity = bat_dir
         .as_ref()
@@ -1373,9 +1418,6 @@ fn run_delta(lang: Lang, json: bool) {
 
     for (repo_root, entry) in dotfile_entries {
         let target_path = update::expand_target_path(&entry.target);
-        if entry.privileged && !target_path.exists() {
-            continue;
-        }
         let (ok, _) = check_materialized(&target_path, lang);
         if ok {
             synced_dotfiles += 1;

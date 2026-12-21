@@ -2,6 +2,7 @@ use clap::Args;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -114,22 +115,29 @@ pub fn find_legacy_symlinks(config_dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+fn copy_entry_preserving_mode(src: &Path, dst: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() {
+        let link_target = fs::read_link(src).map_err(|e| e.to_string())?;
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let _ = fs::remove_file(dst);
+        std::os::unix::fs::symlink(link_target, dst).map_err(|e| e.to_string())?;
+    } else if meta.is_dir() {
+        copy_dir_recursive(src, dst)?;
+    } else {
+        let mode = meta.permissions().mode() & 0o777;
+        let bytes = fs::read(src).map_err(|e| e.to_string())?;
+        atomic_write_bytes(dst, &bytes, mode)?;
+    }
+    Ok(())
+}
+
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for entry in fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
-        let sp = entry.path();
-        let dp = dst.join(entry.file_name());
-        let meta = fs::symlink_metadata(&sp).map_err(|e| e.to_string())?;
-        if meta.file_type().is_symlink() {
-            let link_target = fs::read_link(&sp).map_err(|e| e.to_string())?;
-            let _ = fs::remove_file(&dp);
-            std::os::unix::fs::symlink(link_target, &dp).map_err(|e| e.to_string())?;
-        } else if meta.is_dir() {
-            copy_dir_recursive(&sp, &dp)?;
-        } else {
-            let bytes = fs::read(&sp).map_err(|e| e.to_string())?;
-            atomic_write_bytes(&dp, &bytes, 0o644)?;
-        }
+        copy_entry_preserving_mode(&entry.path(), &dst.join(entry.file_name()))?;
     }
     Ok(())
 }
@@ -159,6 +167,70 @@ pub fn backup_configs(
         copy_dir_recursive(&src, &dest.join(name))?;
     }
     Ok(Some(dest))
+}
+
+fn backup_managed_targets(
+    targets: &[PathBuf],
+    config_dir: &Path,
+    backup_root: &Path,
+    existing_dest: Option<PathBuf>,
+    dry_run: bool,
+) -> Result<Option<PathBuf>, String> {
+    let present: Vec<&PathBuf> = targets
+        .iter()
+        .filter(|p| fs::symlink_metadata(p).is_ok())
+        .collect();
+    if present.is_empty() {
+        return Ok(existing_dest);
+    }
+    let dest = existing_dest.unwrap_or_else(|| {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        backup_root.join(format!("install-{ts}"))
+    });
+    if dry_run {
+        return Ok(Some(dest));
+    }
+    for src in present {
+        let rel = match src.strip_prefix(config_dir) {
+            Ok(r) => r.to_path_buf(),
+            Err(_) => PathBuf::from("external").join(src.file_name().unwrap_or_default()),
+        };
+        let dst = dest.join(rel);
+        if fs::symlink_metadata(&dst).is_ok() {
+            continue;
+        }
+        copy_entry_preserving_mode(src, &dst)?;
+    }
+    Ok(Some(dest))
+}
+
+fn load_manifest_for_install(
+    repo: &Path,
+    filename: &str,
+    sibling_name: &str,
+) -> Result<(PathBuf, FullManifest), String> {
+    let candidates = [
+        repo.join(filename),
+        PathBuf::from("..").join(sibling_name).join(filename),
+        PathBuf::from("/usr/share/twili").join(filename),
+    ];
+    for path in candidates {
+        if path.is_file() {
+            let content = fs::read_to_string(&path)
+                .map_err(|e| format!("No se pudo leer {}: {e}", path.display()))?;
+            let parsed: FullManifest = toml::from_str(&content)
+                .map_err(|e| format!("Manifiesto inválido en {}: {e}", path.display()))?;
+            return Ok((path.parent().unwrap_or(repo).to_path_buf(), parsed));
+        }
+    }
+    Err(format!(
+        "No se encontró {} en {} ni en rutas locales/empaquetadas (clona los repos o ejecuta sin --dry-run)",
+        filename,
+        repo.display()
+    ))
 }
 
 fn ensure_repo_clone(repos_dir: &Path, name: &str, url: &str, dry_run: bool) -> Result<PathBuf, String> {
@@ -240,6 +312,18 @@ fn deploy_repo_entry(repo: &Path, entry: &ComponentDotfile, dry_run: bool) -> Re
         return Ok(1);
     }
 
+    if !repo.join(".git").is_dir() {
+        let src_path = repo.join(src);
+        if !src_path.exists() {
+            return Err(format!("Origen no encontrado: {}", src_path.display()));
+        }
+        if dry_run {
+            return Ok(1);
+        }
+        copy_entry_preserving_mode(&src_path, &target_base)?;
+        return Ok(1);
+    }
+
     let out = Command::new("git")
         .args(["-C", repo.to_str().unwrap_or(""), "ls-tree", "-r", "HEAD", "--", src])
         .output()
@@ -316,26 +400,46 @@ pub fn run_install_modular(args: InstallArgs) -> Result<(), String> {
         }
     }
 
-    // 2. Respaldo automático
+    // 2. Repositorios multi-repo (con fallback a assets empaquetados si falta SSH)
+    let cli_repo = ensure_repo_clone(&repos_dir, "twili-cli", "git@github.com:JoelJohs/twili-cli.git", args.dry_run)?;
+    let dots_repo = ensure_repo_clone(&repos_dir, "twili-dots", "git@github.com:JoelJohs/twili-dots.git", args.dry_run)?;
+    let shell_repo = match ensure_repo_clone(&repos_dir, "twili", "git@github.com:JoelJohs/twili.git", args.dry_run) {
+        Ok(p) => p,
+        Err(e) if Path::new("/usr/share/twili/shell/manifest.toml").is_file() => {
+            eprintln!("⚠ {e}; usando assets empaquetados en /usr/share/twili/shell");
+            PathBuf::from("/usr/share/twili/shell")
+        }
+        Err(e) => return Err(e),
+    };
+
+    let (dots_root, dots_manifest) = load_manifest_for_install(&dots_repo, "packages.toml", "twili-dots")?;
+    let (shell_root, shell_manifest) = load_manifest_for_install(&shell_repo, "manifest.toml", "twili")?;
+
+    // 3. Respaldo automático de directorios base y todos los destinos administrados activos
     if !args.no_backup {
-        if let Some(bak) = backup_configs(&config_home, &state_root.join("backups"), args.dry_run)? {
+        let backup_root = state_root.join("backups");
+        let base_bak = backup_configs(&config_home, &backup_root, args.dry_run)?;
+        let managed_targets: Vec<PathBuf> = dots_manifest
+            .dotfiles
+            .values()
+            .chain(shell_manifest.dotfiles.values())
+            .filter(|e| {
+                !e.privileged
+                    && is_component_enabled(
+                        e.component.as_deref(),
+                        e.optional,
+                        &args.enable_components,
+                        &args.disable_components,
+                    )
+            })
+            .map(|e| expand_target_path(&e.target))
+            .collect();
+        if let Some(bak) =
+            backup_managed_targets(&managed_targets, &config_home, &backup_root, base_bak, args.dry_run)?
+        {
             println!("→ Respaldo de configuración: {}", bak.display());
         }
     }
-
-    // 3. Repositorios multi-repo
-    let cli_repo = ensure_repo_clone(&repos_dir, "twili-cli", "git@github.com:JoelJohs/twili-cli.git", args.dry_run)?;
-    let dots_repo = ensure_repo_clone(&repos_dir, "twili-dots", "git@github.com:JoelJohs/twili-dots.git", args.dry_run)?;
-    let shell_repo = ensure_repo_clone(&repos_dir, "twili", "git@github.com:JoelJohs/twili.git", args.dry_run)?;
-
-    let dots_manifest: FullManifest = fs::read_to_string(dots_repo.join("packages.toml"))
-        .ok()
-        .and_then(|s| toml::from_str(&s).ok())
-        .unwrap_or_default();
-    let shell_manifest: FullManifest = fs::read_to_string(shell_repo.join("manifest.toml"))
-        .ok()
-        .and_then(|s| toml::from_str(&s).ok())
-        .unwrap_or_default();
 
     // 4. Paquetes de componentes activos
     let mut pkgs: Vec<String> = dots_manifest.packages.pacman.keys().cloned().collect();
@@ -383,10 +487,7 @@ pub fn run_install_modular(args: InstallArgs) -> Result<(), String> {
     }
 
     // 5. Despliegue atómico de archivos
-    for (repo, manifest) in [(&dots_repo, &dots_manifest), (&shell_repo, &shell_manifest)] {
-        if !repo.join(".git").is_dir() {
-            continue;
-        }
+    for (repo, manifest) in [(&dots_root, &dots_manifest), (&shell_root, &shell_manifest)] {
         for (name, entry) in &manifest.dotfiles {
             if !is_component_enabled(
                 entry.component.as_deref(),
@@ -403,24 +504,45 @@ pub fn run_install_modular(args: InstallArgs) -> Result<(), String> {
 
     if !args.dry_run {
         for dir in &dots_manifest.directories.paths {
-            let _ = fs::create_dir_all(expand_target_path(dir));
+            fs::create_dir_all(expand_target_path(dir))
+                .map_err(|e| format!("No se pudo crear directorio {dir}: {e}"))?;
         }
 
         // 6. Post-install hooks
-        let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).status();
+        let reload = Command::new("systemctl")
+            .args(["--user", "daemon-reload"])
+            .status()
+            .map_err(|e| format!("systemctl --user daemon-reload: {e}"))?;
+        if !reload.success() {
+            return Err("Falló systemctl --user daemon-reload".to_string());
+        }
         for (svc, rule) in &dots_manifest.services.user {
             if rule.enabled {
-                let _ = Command::new("systemctl").args(["--user", "enable", svc]).status();
+                let st = Command::new("systemctl")
+                    .args(["--user", "enable", svc])
+                    .status()
+                    .map_err(|e| format!("systemctl --user enable {svc}: {e}"))?;
+                if !st.success() {
+                    return Err(format!("Falló systemctl --user enable {svc}"));
+                }
             }
             if rule.active {
-                let _ = Command::new("systemctl").args(["--user", "restart", svc]).status();
+                let st = Command::new("systemctl")
+                    .args(["--user", "restart", svc])
+                    .status()
+                    .map_err(|e| format!("systemctl --user restart {svc}: {e}"))?;
+                if !st.success() {
+                    return Err(format!("Falló systemctl --user restart {svc}"));
+                }
             }
         }
 
         if let Some(state) = theme::load_theme_state() {
-            let _ = theme::render_all_templates(&state);
+            theme::render_all_templates(&state)
+                .map_err(|e| format!("Falló el renderizado de plantillas de tema: {e}"))?;
         } else {
-            let _ = theme::apply_preset("dark");
+            theme::apply_preset("dark")
+                .map_err(|e| format!("Falló al aplicar preset de tema inicial: {e}"))?;
         }
 
         let rev_of = |r: &Path| -> Option<String> {

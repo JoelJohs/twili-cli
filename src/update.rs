@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -19,8 +19,34 @@ pub struct SyncState {
     pub disabled_components: Vec<String>,
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct UpdatePackagesTable {
+    #[serde(default)]
+    pacman: BTreeMap<String, String>,
+    #[serde(default)]
+    aur: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct UpdateServiceRule {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    active: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct UpdateServicesTable {
+    #[serde(default)]
+    user: BTreeMap<String, UpdateServiceRule>,
+}
+
 #[derive(Debug, Deserialize)]
 struct ManifestFile {
+    #[serde(default)]
+    packages: UpdatePackagesTable,
+    #[serde(default)]
+    services: UpdateServicesTable,
     #[serde(default)]
     dotfiles: BTreeMap<String, DotfileEntry>,
 }
@@ -28,6 +54,7 @@ struct ManifestFile {
 #[derive(Debug, Default)]
 pub struct DeployReport {
     pub updated: Vec<PathBuf>,
+    pub removed: Vec<PathBuf>,
     pub conflicts_twili_new: Vec<PathBuf>,
     pub privileged_pending: Vec<String>,
     pub changed_sources: Vec<String>,
@@ -281,6 +308,7 @@ pub fn deploy_manifest_repo_with_components(
             })
             .collect();
 
+        let new_paths: HashSet<String> = entries.iter().map(|(_, rel)| rel.clone()).collect();
         let specs: Vec<String> = entries
             .iter()
             .map(|(_, rel)| format!("{new_rev}:{rel}"))
@@ -342,6 +370,47 @@ pub fn deploy_manifest_repo_with_components(
             }
             report.updated.push(dest);
             report.changed_sources.push(rel);
+        }
+
+        // Prune obsolete files removed/renamed since old_rev only if unmodified by the user
+        if let Some(old) = old_rev.filter(|o| *o != new_rev) {
+            if let Ok(old_listed) = git_output(repo, &["ls-tree", "-r", old, "--", src]) {
+                for line in String::from_utf8_lossy(&old_listed).lines() {
+                    let Some((meta, rel)) = line.split_once('\t') else { continue };
+                    let rel = rel.trim();
+                    if new_paths.contains(rel) {
+                        continue;
+                    }
+                    let dest = if rel == src {
+                        target_base.clone()
+                    } else if let Some(sub) = rel.strip_prefix(&format!("{src}/")) {
+                        target_base.join(sub)
+                    } else {
+                        continue;
+                    };
+                    if fs::symlink_metadata(&dest).is_err() {
+                        continue;
+                    }
+                    let old_mode = meta.split_whitespace().next().unwrap_or("100644");
+                    let Ok(old_bytes) = git_output(repo, &["show", &format!("{old}:{rel}")]) else {
+                        continue;
+                    };
+                    let unmodified = if old_mode == "120000" {
+                        String::from_utf8(old_bytes)
+                            .ok()
+                            .is_some_and(|t| fs::read_link(&dest).ok().as_deref() == Some(Path::new(&t)))
+                    } else {
+                        fs::read(&dest).ok().as_deref() == Some(old_bytes.as_slice())
+                    };
+                    if unmodified {
+                        if !dry_run {
+                            let _ = fs::remove_file(&dest);
+                        }
+                        report.removed.push(dest);
+                        report.changed_sources.push(rel.to_string());
+                    }
+                }
+            }
         }
     }
 
@@ -426,9 +495,112 @@ fn disable_legacy_skwd_daemon(dry_run: bool) {
     }
 }
 
-fn run_post_hooks(changed_sources: &[String], dry_run: bool) {
+fn install_missing_manifest_packages(
+    dots_repo: &Path,
+    shell_repo: &Path,
+    enabled_components: &[String],
+    disabled_components: &[String],
+    dry_run: bool,
+) -> Result<(), String> {
+    let mut required = Vec::new();
+    for (repo, manifest_rel) in [(dots_repo, "packages.toml"), (shell_repo, "manifest.toml")] {
+        let Ok(content) = fs::read_to_string(repo.join(manifest_rel)) else { continue };
+        let Ok(manifest) = toml::from_str::<ManifestFile>(&content) else { continue };
+        required.extend(manifest.packages.pacman.keys().cloned());
+        required.extend(manifest.packages.aur.keys().cloned());
+        for entry in manifest.dotfiles.values() {
+            if crate::install::is_component_enabled(
+                entry.component.as_deref(),
+                entry.optional,
+                enabled_components,
+                disabled_components,
+            ) {
+                required.extend(entry.packages.iter().cloned());
+            }
+        }
+    }
+    required.sort();
+    required.dedup();
+    if required.is_empty() {
+        return Ok(());
+    }
+
+    let installed: HashSet<String> = Command::new("pacman")
+        .arg("-Qq")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(|l| l.trim().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let missing: Vec<String> = required
+        .into_iter()
+        .filter(|p| !installed.contains(p))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+
+    if dry_run {
+        println!("  [dry-run] Instalaría {} paquete(s) nuevo(s): {}", missing.len(), missing.join(", "));
+        return Ok(());
+    }
+
+    let helper = crate::install::detect_aur_helper(None).ok_or_else(|| {
+        format!(
+            "Faltan paquetes nuevos ({}) y no se encontró paru ni yay para instalarlos",
+            missing.join(", ")
+        )
+    })?;
+    println!("→ Instalando {} paquete(s) nuevo(s) del manifiesto...", missing.len());
+    let status = Command::new(&helper)
+        .args(["-S", "--needed"])
+        .args(&missing)
+        .status()
+        .map_err(|e| format!("{helper}: {e}"))?;
+    if !status.success() {
+        return Err(format!("{helper} falló instalando paquetes nuevos ({:?})", status.code()));
+    }
+    Ok(())
+}
+
+fn run_post_hooks(changed_sources: &[String], dots_repo: &Path, dry_run: bool) {
     let hypr_changed = changed_sources.iter().any(|s| s.starts_with("hyprland/"));
     let qs_changed = changed_sources.iter().any(|s| s.starts_with("quickshell/"));
+    let systemd_changed = changed_sources.iter().any(|s| s.starts_with("systemd/user/"));
+
+    if systemd_changed {
+        if dry_run {
+            println!("  [dry-run] systemctl --user daemon-reload");
+        } else {
+            let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).status();
+        }
+        if let Ok(content) = fs::read_to_string(dots_repo.join("packages.toml")) {
+            if let Ok(manifest) = toml::from_str::<ManifestFile>(&content) {
+                for (svc, rule) in &manifest.services.user {
+                    if rule.enabled {
+                        if dry_run {
+                            println!("  [dry-run] systemctl --user enable {svc}");
+                        } else {
+                            let _ = Command::new("systemctl").args(["--user", "enable", svc]).status();
+                        }
+                    }
+                    if rule.active {
+                        if dry_run {
+                            println!("  [dry-run] systemctl --user restart {svc}");
+                        } else {
+                            let _ = Command::new("systemctl").args(["--user", "restart", svc]).status();
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if hypr_changed {
         if dry_run {
@@ -479,9 +651,11 @@ pub fn run_update(dry_run: bool, force: bool, skip_cli_self_update: bool) -> Res
 
     // Fase 3: Diff y despliegue atómico
     let mut all_changed_sources = Vec::new();
-    for (repo, manifest, rev_opt, remote_rev, changed) in [
-        (&dots_repo, "packages.toml", state.dots_rev.as_deref(), remote_dots.as_str(), dots_changed),
-        (&shell_repo, "manifest.toml", state.shell_rev.as_deref(), remote_shell.as_str(), shell_changed),
+    let mut dots_priv_pending = false;
+    let mut shell_priv_pending = false;
+    for (is_dots, repo, manifest, rev_opt, remote_rev, changed) in [
+        (true, &dots_repo, "packages.toml", state.dots_rev.as_deref(), remote_dots.as_str(), dots_changed),
+        (false, &shell_repo, "manifest.toml", state.shell_rev.as_deref(), remote_shell.as_str(), shell_changed),
     ] {
         if !changed && !force {
             continue;
@@ -499,20 +673,47 @@ pub fn run_update(dry_run: bool, force: bool, skip_cli_self_update: bool) -> Res
         for p in &rep.updated {
             println!("  ✔ {}", p.display());
         }
+        for p in &rep.removed {
+            println!("  ✖ {} (obsoleto eliminado)", p.display());
+        }
         for p in &rep.conflicts_twili_new {
             println!("  ⚠ Edición local preservada; nueva versión en {}", p.display());
         }
         for p in &rep.privileged_pending {
             println!("  ! Requiere sincronización manual con privilegios: {p}");
         }
+        if !rep.privileged_pending.is_empty() {
+            if is_dots {
+                dots_priv_pending = true;
+            } else {
+                shell_priv_pending = true;
+            }
+        }
         all_changed_sources.extend(rep.changed_sources);
     }
 
+    // Fase 3.5: Instalar paquetes nuevos declarados en el manifiesto
+    install_missing_manifest_packages(
+        &dots_repo,
+        &shell_repo,
+        &state.enabled_components,
+        &state.disabled_components,
+        dry_run,
+    )?;
+
     // Fase 4: Hooks y persistencia de estado
-    run_post_hooks(&all_changed_sources, dry_run);
+    run_post_hooks(&all_changed_sources, &dots_repo, dry_run);
     if !dry_run {
-        state.dots_rev = Some(remote_dots);
-        state.shell_rev = Some(remote_shell);
+        if !dots_priv_pending {
+            state.dots_rev = Some(remote_dots);
+        } else {
+            println!("  ⚠ dots_rev no avanzado mientras haya archivos privilegiados pendientes.");
+        }
+        if !shell_priv_pending {
+            state.shell_rev = Some(remote_shell);
+        } else {
+            println!("  ⚠ shell_rev no avanzado mientras haya archivos privilegiados pendientes.");
+        }
         save_sync_state(&state)?;
     }
 

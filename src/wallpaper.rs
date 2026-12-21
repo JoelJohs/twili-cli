@@ -88,8 +88,9 @@ pub fn get_default_wallpapers_dir() -> PathBuf {
 }
 
 pub fn compute_file_id(path: &Path) -> String {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut hasher = DefaultHasher::new();
-    path.to_string_lossy().hash(&mut hasher);
+    canonical.to_string_lossy().hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 

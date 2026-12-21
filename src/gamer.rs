@@ -7,8 +7,6 @@ use std::process::Command;
 pub struct GamerState {
     pub active: bool,
     pub previous_profile: String,
-    #[serde(default)]
-    pub paused_wallpaper_pid: Option<i32>,
 }
 
 impl Default for GamerState {
@@ -16,7 +14,6 @@ impl Default for GamerState {
         Self {
             active: false,
             previous_profile: "balanced".to_string(),
-            paused_wallpaper_pid: None,
         }
     }
 }
@@ -146,7 +143,6 @@ pub fn gamer_on() -> Result<GamerState, String> {
     let new_state = GamerState {
         active: true,
         previous_profile: prev_profile,
-        paused_wallpaper_pid: None,
     };
 
     // 4. Guardar snapshot del estado atómicamente en $XDG_RUNTIME_DIR/twili-gamer.state
@@ -184,7 +180,6 @@ pub fn gamer_off() -> Result<GamerState, String> {
     let new_state = GamerState {
         active: false,
         previous_profile: restore_profile,
-        paused_wallpaper_pid: None,
     };
 
     // 4. Guardar estado restaurado atómicamente
@@ -225,7 +220,6 @@ mod tests {
         let state = GamerState {
             active: true,
             previous_profile: "power-saver".to_string(),
-            paused_wallpaper_pid: Some(12345),
         };
         let json = serde_json::to_string(&state).expect("serialize");
         let parsed: GamerState = serde_json::from_str(&json).expect("deserialize");
@@ -234,11 +228,10 @@ mod tests {
 
     #[test]
     fn test_gamer_state_deserializes_without_pid() {
-        let legacy_json = r#"{"active":true,"previous_profile":"performance","previous_liquid":true}"#;
+        let legacy_json = r#"{"active":true,"previous_profile":"performance","previous_liquid":true,"paused_wallpaper_pid":12345}"#;
         let parsed: GamerState = serde_json::from_str(legacy_json).expect("legacy deserialize");
         assert!(parsed.active);
         assert_eq!(parsed.previous_profile, "performance");
-        assert_eq!(parsed.paused_wallpaper_pid, None);
     }
 
     #[test]
@@ -249,12 +242,10 @@ mod tests {
         // Simulate toggle on
         state.previous_profile = "balanced".to_string();
         state.active = true;
-        state.paused_wallpaper_pid = Some(999);
         assert!(state.active);
 
         // Simulate toggle off
         state.active = false;
-        state.paused_wallpaper_pid = None;
         assert!(!state.active);
         assert_eq!(state.previous_profile, "balanced");
     }

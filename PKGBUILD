@@ -17,6 +17,7 @@ depends=(
     'brightnessctl'
     'wireplumber'
     'power-profiles-daemon'
+    'python'
 )
 optdepends=(
     'kitty: Default GPU-accelerated terminal emulator'
@@ -31,11 +32,15 @@ makedepends=(
     'cargo'
     'rust'
 )
-source=("$pkgname::git+ssh://git@github.com/JoelJohs/Twili.git#branch=main")
-sha256sums=('SKIP')
+source=(
+    "$pkgname::git+ssh://git@github.com/JoelJohs/twili-cli.git#branch=main"
+    "twili-dots::git+ssh://git@github.com/JoelJohs/twili-dots.git#branch=main"
+    "twili-shell::git+ssh://git@github.com/JoelJohs/twili.git#branch=main"
+)
+sha256sums=('SKIP' 'SKIP' 'SKIP')
 
 pkgver() {
-    cd "$srcdir/$pkgname" 2>/dev/null || cd "$startdir"
+    cd "$srcdir/$pkgname"
     local ver
     ver=$(git describe --long --tags 2>/dev/null | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g')
     if [ -z "$ver" ]; then
@@ -45,25 +50,31 @@ pkgver() {
 }
 
 build() {
-    cd "$srcdir/$pkgname" 2>/dev/null || cd "$startdir"
+    cd "$srcdir/$pkgname"
     cargo build --release --locked
 }
 
 package() {
-    cd "$srcdir/$pkgname" 2>/dev/null || cd "$startdir"
+    cd "$srcdir/$pkgname"
 
-    # Install compiled Rust binary
+    # Rust CLI binary
     install -Dm755 target/release/twili "$pkgdir/usr/bin/twili"
 
-    # Install Twili assets, templates, and shell definitions
-    install -dm755 "$pkgdir/usr/share/twili"
-    cp -r src templates packages.toml "$pkgdir/usr/share/twili/"
+    # Templates, manifests and shell assets used by `twili doctor/delta/install`
+    install -dm755 "$pkgdir/usr/share/twili/shell"
+    cp -r templates "$pkgdir/usr/share/twili/"
+    install -Dm644 "$srcdir/twili-dots/packages.toml" "$pkgdir/usr/share/twili/packages.toml"
+    install -Dm644 "$srcdir/twili-shell/manifest.toml" "$pkgdir/usr/share/twili/manifest.toml"
+    install -Dm644 "$srcdir/twili-shell/manifest.toml" "$pkgdir/usr/share/twili/shell/manifest.toml"
+    cp -a "$srcdir/twili-shell/quickshell" "$pkgdir/usr/share/twili/shell/"
+    cp -a "$srcdir/twili-shell/sddm" "$pkgdir/usr/share/twili/shell/"
+    cp -a "$srcdir/twili-shell/wallpapers" "$pkgdir/usr/share/twili/shell/"
 
-    # Documentation and License
+    # Documentation and license
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 
-    # Privileged Battery Helper and Polkit Policy
+    # Privileged battery helper and polkit policy
     install -Dm755 privileged/twili-battery-helper "$pkgdir/usr/libexec/twili/twili-battery-helper"
     install -Dm644 packaging/polkit/org.twili.policy "$pkgdir/usr/share/polkit-1/actions/org.twili.policy"
 }
