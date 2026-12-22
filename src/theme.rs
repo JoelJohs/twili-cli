@@ -994,6 +994,7 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         TemplateTarget { name: "hyprland_conf", rel_path: "hyprland/colors.conf.j2", out_path: config_home.join("hypr/colors.conf"), embedded: None, only_if_parent_exists: false },
         TemplateTarget { name: "kitty", rel_path: "kitty/colors.conf.j2", out_path: config_home.join("kitty/colors.conf"), embedded: None, only_if_parent_exists: false },
         TemplateTarget { name: "fish", rel_path: "fish/colors.fish.j2", out_path: config_home.join("fish/colors.fish"), embedded: None, only_if_parent_exists: false },
+        TemplateTarget { name: "starship", rel_path: "starship/starship.toml.j2", out_path: config_home.join("starship.toml"), embedded: Some(include_str!("../templates/starship/starship.toml.j2")), only_if_parent_exists: false },
         TemplateTarget { name: "gtk3", rel_path: "gtk/colors.css.j2", out_path: config_home.join("gtk-3.0/colors.css"), embedded: None, only_if_parent_exists: false },
         TemplateTarget { name: "gtk4", rel_path: "gtk/colors.css.j2", out_path: config_home.join("gtk-4.0/colors.css"), embedded: None, only_if_parent_exists: false },
         TemplateTarget { name: "kvantum_conf", rel_path: "kvantum/Twili.kvconfig.j2", out_path: config_home.join("Kvantum/Twili/Twili.kvconfig"), embedded: None, only_if_parent_exists: false },
