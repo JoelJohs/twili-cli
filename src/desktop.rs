@@ -31,8 +31,6 @@ pub struct RecordArgs {
     pub region: bool,
     #[arg(short, long, help = "Include system audio (wf-recorder --audio)")]
     pub sound: bool,
-    #[arg(short, long, help = "Toggle pause/resume on active recording (SIGUSR1)")]
-    pub pause: bool,
     #[arg(short, long, help = "Copy output path to clipboard when stopped")]
     pub clipboard: bool,
 }
@@ -345,17 +343,6 @@ pub fn build_wf_recorder_args(region: Option<&str>, sound: bool, out_path: &Path
 
 pub fn run_record(args: RecordArgs) -> Result<(), String> {
     let pid_file = record_pid_path();
-
-    if args.pause {
-        let (pid, _) = read_record_pid(&pid_file)
-            .ok_or("No hay ninguna grabación activa para pausar")?;
-        if !is_wf_recorder_pid(pid) {
-            let _ = fs::remove_file(&pid_file);
-            return Err("El PID registrado ya no corresponde a wf-recorder".into());
-        }
-        unsafe { libc::kill(pid, libc::SIGUSR1) };
-        return Ok(());
-    }
 
     if let Some((pid, saved_path)) = read_record_pid(&pid_file) {
         if is_wf_recorder_pid(pid) && unsafe { libc::kill(pid, 0) } == 0 {
