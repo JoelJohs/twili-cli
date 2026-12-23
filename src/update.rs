@@ -419,9 +419,12 @@ pub fn deploy_manifest_repo_with_components(
                     if cur_bytes == new_bytes {
                         continue;
                     }
-                    let locally_edited = effective_old_rev
+                    let locally_edited = match effective_old_rev
                         .and_then(|old| git_output(repo, &["show", &format!("{old}:{rel}")]).ok())
-                        .is_some_and(|old_bytes| cur_bytes != old_bytes);
+                    {
+                        Some(old_bytes) => cur_bytes != old_bytes,
+                        None => true,
+                    };
 
                     if locally_edited && !force {
                         let conflict_dest = twili_new_path(&dest);
