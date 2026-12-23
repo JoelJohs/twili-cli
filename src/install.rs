@@ -415,6 +415,26 @@ pub fn run_install_modular(args: InstallArgs) -> Result<(), String> {
     let (dots_root, dots_manifest) = load_manifest_for_install(&dots_repo, "packages.toml", "twili-dots")?;
     let (shell_root, shell_manifest) = load_manifest_for_install(&shell_repo, "manifest.toml", "twili")?;
 
+    let prev_sync: SyncState = fs::read_to_string(state_root.join("sync-state.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let mut enabled_components = prev_sync.enabled_components;
+    for c in &args.enable_components {
+        if !enabled_components.contains(c) {
+            enabled_components.push(c.clone());
+        }
+    }
+    enabled_components.retain(|c| !args.disable_components.contains(c));
+
+    let mut disabled_components = prev_sync.disabled_components;
+    for c in &args.disable_components {
+        if !disabled_components.contains(c) {
+            disabled_components.push(c.clone());
+        }
+    }
+    disabled_components.retain(|c| !args.enable_components.contains(c));
+
     // 3. Respaldo automático de directorios base y todos los destinos administrados activos
     if !args.no_backup {
         let backup_root = state_root.join("backups");
@@ -428,8 +448,8 @@ pub fn run_install_modular(args: InstallArgs) -> Result<(), String> {
                     && is_component_enabled(
                         e.component.as_deref(),
                         e.optional,
-                        &args.enable_components,
-                        &args.disable_components,
+                        &enabled_components,
+                        &disabled_components,
                     )
             })
             .map(|e| expand_target_path(&e.target))
@@ -452,8 +472,8 @@ pub fn run_install_modular(args: InstallArgs) -> Result<(), String> {
         if is_component_enabled(
             entry.component.as_deref(),
             entry.optional,
-            &args.enable_components,
-            &args.disable_components,
+            &enabled_components,
+            &disabled_components,
         ) {
             pkgs.extend(entry.packages.iter().cloned());
         }
@@ -492,8 +512,8 @@ pub fn run_install_modular(args: InstallArgs) -> Result<(), String> {
             if !is_component_enabled(
                 entry.component.as_deref(),
                 entry.optional,
-                &args.enable_components,
-                &args.disable_components,
+                &enabled_components,
+                &disabled_components,
             ) {
                 continue;
             }
@@ -557,8 +577,8 @@ pub fn run_install_modular(args: InstallArgs) -> Result<(), String> {
             cli_rev: rev_of(&cli_repo),
             dots_rev: rev_of(&dots_repo),
             shell_rev: rev_of(&shell_repo),
-            enabled_components: args.enable_components,
-            disabled_components: args.disable_components,
+            enabled_components,
+            disabled_components,
         };
         if let Ok(json) = serde_json::to_string_pretty(&sync) {
             let _ = atomic_write_bytes(&state_root.join("sync-state.json"), json.as_bytes(), 0o644);

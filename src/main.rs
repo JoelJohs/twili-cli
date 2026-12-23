@@ -588,7 +588,22 @@ fn run_doctor(lang: Lang, json: bool) {
         }
     }
 
+    let state_root = update::expand_target_path("$XDG_STATE_HOME/twili");
+    let sync_state_file = state_root.join("sync-state.json");
+    let sync_state_parsed = fs::read_to_string(&sync_state_file)
+        .ok()
+        .and_then(|s| serde_json::from_str::<update::SyncState>(&s).ok());
+    let sync_state = sync_state_parsed.clone().unwrap_or_default();
+
     for (repo_root, entry) in dotfile_entries {
+        if !install::is_component_enabled(
+            entry.component.as_deref(),
+            entry.optional,
+            &sync_state.enabled_components,
+            &sync_state.disabled_components,
+        ) {
+            continue;
+        }
         let target_path = update::expand_target_path(&entry.target);
         let (exists_ok, msg) = check_materialized(&target_path, lang);
         let src_path = repo_root.join(&entry.source);
@@ -634,7 +649,6 @@ fn run_doctor(lang: Lang, json: bool) {
     }
 
     // 4b. Multi-repo state ($XDG_STATE_HOME/twili/repos/* and sync-state.json)
-    let state_root = update::expand_target_path("$XDG_STATE_HOME/twili");
     for repo_name in ["twili-cli", "twili-dots", "twili"] {
         let repo_git = state_root.join("repos").join(repo_name).join(".git");
         let ok = repo_git.is_dir();
@@ -657,11 +671,7 @@ fn run_doctor(lang: Lang, json: bool) {
         });
     }
 
-    let sync_state_file = state_root.join("sync-state.json");
-    let sync_ok = fs::read_to_string(&sync_state_file)
-        .ok()
-        .and_then(|s| serde_json::from_str::<update::SyncState>(&s).ok())
-        .is_some();
+    let sync_ok = sync_state_parsed.is_some();
     checks.push(DiagnosticCheck {
         category: "repos",
         item: "sync_state".into(),
@@ -709,29 +719,36 @@ fn run_doctor(lang: Lang, json: bool) {
         },
     });
 
-    // 5b. NetworkManager Wi-Fi powersave
-    let nm_conf = Path::new("/etc/NetworkManager/conf.d/wifi-powersave-off.conf");
-    let wifi_ok = check_wifi_powersave_conf(nm_conf);
-    checks.push(DiagnosticCheck {
-        category: "network",
-        item: "wifi_powersave".into(),
-        expected: "wifi.powersave = 2".into(),
-        actual: if wifi_ok { "wifi.powersave = 2".into() } else { "default / missing".into() },
-        is_ok: wifi_ok,
-        detail: if wifi_ok {
-            "OK".into()
-        } else {
-            match lang {
-                Lang::Es => "Falta /etc/NetworkManager/conf.d/wifi-powersave-off.conf (puede causar microcortes Wi-Fi)".into(),
-                Lang::En => "Missing /etc/NetworkManager/conf.d/wifi-powersave-off.conf (may cause Wi-Fi micro-drops)".into(),
-            }
-        },
-        remediation: if wifi_ok {
-            None
-        } else {
-            Some("twili install --enable-components network  # o: sudo install -Dm0644 \"${XDG_STATE_HOME:-$HOME/.local/state}/twili/repos/twili-dots/networkmanager/wifi-powersave-off.conf\" /etc/NetworkManager/conf.d/wifi-powersave-off.conf && sudo nmcli general reload".into())
-        },
-    });
+    // 5b. NetworkManager Wi-Fi powersave (solo si el componente opcional network está activo)
+    if install::is_component_enabled(
+        Some("network"),
+        true,
+        &sync_state.enabled_components,
+        &sync_state.disabled_components,
+    ) {
+        let nm_conf = Path::new("/etc/NetworkManager/conf.d/wifi-powersave-off.conf");
+        let wifi_ok = check_wifi_powersave_conf(nm_conf);
+        checks.push(DiagnosticCheck {
+            category: "network",
+            item: "wifi_powersave".into(),
+            expected: "wifi.powersave = 2".into(),
+            actual: if wifi_ok { "wifi.powersave = 2".into() } else { "default / missing".into() },
+            is_ok: wifi_ok,
+            detail: if wifi_ok {
+                "OK".into()
+            } else {
+                match lang {
+                    Lang::Es => "Falta /etc/NetworkManager/conf.d/wifi-powersave-off.conf (puede causar microcortes Wi-Fi)".into(),
+                    Lang::En => "Missing /etc/NetworkManager/conf.d/wifi-powersave-off.conf (may cause Wi-Fi micro-drops)".into(),
+                }
+            },
+            remediation: if wifi_ok {
+                None
+            } else {
+                Some("twili install --enable-components network  # o: sudo install -Dm0644 \"${XDG_STATE_HOME:-$HOME/.local/state}/twili/repos/twili-dots/networkmanager/wifi-powersave-off.conf\" /etc/NetworkManager/conf.d/wifi-powersave-off.conf && sudo nmcli general reload".into())
+            },
+        });
+    }
 
     // 6. User directories
     if let Some(dirs) = manifest.directories.as_ref().and_then(|d| d.paths.as_ref()) {
@@ -1417,7 +1434,22 @@ fn run_delta(lang: Lang, json: bool) {
         }
     }
 
+    let sync_state: update::SyncState = fs::read_to_string(
+        update::expand_target_path("$XDG_STATE_HOME/twili/sync-state.json"),
+    )
+    .ok()
+    .and_then(|s| serde_json::from_str(&s).ok())
+    .unwrap_or_default();
+
     for (repo_root, entry) in dotfile_entries {
+        if !install::is_component_enabled(
+            entry.component.as_deref(),
+            entry.optional,
+            &sync_state.enabled_components,
+            &sync_state.disabled_components,
+        ) {
+            continue;
+        }
         let target_path = update::expand_target_path(&entry.target);
         let (ok, _) = check_materialized(&target_path, lang);
         if ok {
