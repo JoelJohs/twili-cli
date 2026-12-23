@@ -174,16 +174,16 @@ pub fn gamer_off() -> Result<GamerState, String> {
         .args(["set", &restore_profile])
         .status();
 
-    // 3. Reanudar wallpaper nativamente por IPC de mpvpaper (mismo frame, 1x)
-    crate::wallpaper::set_mpvpaper_paused(false);
-
     let new_state = GamerState {
         active: false,
         previous_profile: restore_profile,
     };
 
-    // 4. Guardar estado restaurado atómicamente
+    // 3. Guardar estado restaurado atómicamente antes de evaluar pausa de mpvpaper
     save_gamer_state(&new_state)?;
+
+    // 4. Reanudar wallpaper solo si no hay ventanas abiertas ni modo gamer activo
+    crate::wallpaper::set_mpvpaper_paused(crate::wallpaper::should_pause_mpvpaper());
 
     // 5. Notificación
     notify_gamer_mode(false);

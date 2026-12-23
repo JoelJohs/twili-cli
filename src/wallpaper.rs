@@ -637,6 +637,26 @@ fn trigger_quickshell_transition(prev_wallpaper: Option<&Path>) {
     }
 }
 
+pub fn active_workspace_window_count() -> i32 {
+    let out = Command::new("hyprctl")
+        .args(["activeworkspace", "-j"])
+        .output();
+    if let Ok(output) = out {
+        if output.status.success() {
+            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&output.stdout) {
+                if let Some(w) = val.get("windows").and_then(|v| v.as_i64()) {
+                    return w as i32;
+                }
+            }
+        }
+    }
+    0
+}
+
+pub fn should_pause_mpvpaper() -> bool {
+    active_workspace_window_count() > 0 || crate::gamer::is_gamer_mode_active()
+}
+
 pub fn set_wallpaper(
     target_path: &Path,
     mode_arg: &str,
@@ -683,7 +703,7 @@ pub fn set_wallpaper(
     let prev_wallpaper = load_active_wallpaper();
     trigger_quickshell_transition(prev_wallpaper.as_deref());
 
-    if let Err(e) = apply_mpvpaper(&canonical, false) {
+    if let Err(e) = apply_mpvpaper(&canonical, should_pause_mpvpaper()) {
         eprintln!("Advertencia mpvpaper: {}", e);
     } else {
         save_active_wallpaper(&canonical);
