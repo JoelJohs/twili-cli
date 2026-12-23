@@ -173,21 +173,28 @@ fn hyprctl_json(subcmd: &str) -> Result<Value, String> {
     serde_json::from_slice(&out.stdout).map_err(|e| format!("JSON hyprctl {subcmd}: {e}"))
 }
 
-fn hypr_dispatch(args: &[&str]) -> Result<(), String> {
-    let status = Command::new("hyprctl")
-        .arg("dispatch")
-        .args(args)
-        .status()
+fn lua_quote(s: &str) -> String {
+    let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+fn hypr_dispatch(lua_expr: &str) -> Result<(), String> {
+    let out = Command::new("hyprctl")
+        .args(["dispatch", lua_expr])
+        .output()
         .map_err(|e| format!("hyprctl dispatch: {e}"))?;
-    if !status.success() {
-        return Err(format!("hyprctl dispatch falló: {}", args.join(" ")));
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || !stdout.starts_with("ok") {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(format!("hyprctl dispatch falló ({lua_expr}): {detail}"));
     }
     Ok(())
 }
 
 pub fn run_toggle(workspace: &str) -> Result<(), String> {
     if workspace == "specialws" {
-        return hypr_dispatch(&["togglespecialworkspace", "special"]);
+        return hypr_dispatch("hl.dsp.workspace.toggle_special(\"special\")");
     }
 
     let mut toggles = default_toggles();
@@ -216,14 +223,18 @@ pub fn run_toggle(workspace: &str) -> Result<(), String> {
                     .map(|a| format!("'{}'", a.replace('\'', "'\\''")))
                     .collect::<Vec<_>>()
                     .join(" ");
-                let _ = hypr_dispatch(&["exec", &joined]);
+                let _ = hypr_dispatch(&format!("hl.dsp.exec_cmd({})", lua_quote(&joined)));
             } else if app.r#move {
                 for c in matching {
                     let ws_name = c["workspace"]["name"].as_str().unwrap_or("");
                     if ws_name != target_ws {
                         if let Some(addr) = c["address"].as_str() {
-                            let dest = format!("{target_ws},address:{addr}");
-                            let _ = hypr_dispatch(&["movetoworkspacesilent", &dest]);
+                            let cmd = format!(
+                                "hl.dsp.window.move({{ workspace = {}, follow = false, window = {} }})",
+                                lua_quote(&target_ws),
+                                lua_quote(&format!("address:{addr}"))
+                            );
+                            let _ = hypr_dispatch(&cmd);
                         }
                     }
                 }
@@ -231,7 +242,10 @@ pub fn run_toggle(workspace: &str) -> Result<(), String> {
         }
     }
 
-    hypr_dispatch(&["togglespecialworkspace", workspace])
+    hypr_dispatch(&format!(
+        "hl.dsp.workspace.toggle_special({})",
+        lua_quote(workspace)
+    ))
 }
 
 pub fn rule_matches(rule: &ResizerRule, title: &str, initial_title: &str) -> bool {
@@ -244,48 +258,80 @@ pub fn rule_matches(rule: &ResizerRule, title: &str, initial_title: &str) -> boo
     }
 }
 
+fn parse_dim_px(spec: &str, total: f64) -> Option<i64> {
+    let s = spec.trim();
+    if let Some(pct_str) = s.strip_suffix('%') {
+        let pct = pct_str.trim().parse::<f64>().ok()?;
+        Some(((pct / 100.0) * total).round() as i64)
+    } else {
+        s.parse::<f64>().ok().map(|v| v.round() as i64)
+    }
+}
+
+fn focused_monitor_size() -> (f64, f64) {
+    let Ok(val) = hyprctl_json("monitors") else {
+        return (1920.0, 1080.0);
+    };
+    let Some(arr) = val.as_array() else {
+        return (1920.0, 1080.0);
+    };
+    let mon = arr
+        .iter()
+        .find(|m| m["focused"].as_bool() == Some(true))
+        .or_else(|| arr.first());
+    let Some(m) = mon else {
+        return (1920.0, 1080.0);
+    };
+    let w = m["width"].as_f64().unwrap_or(1920.0);
+    let h = m["height"].as_f64().unwrap_or(1080.0);
+    let scale = m["scale"].as_f64().filter(|&s| s > 0.0).unwrap_or(1.0);
+    (w / scale, h / scale)
+}
+
 pub fn build_resize_batch(
     address: &str,
     width: &str,
     height: &str,
     actions: &[String],
     is_floating: bool,
+    mon_size: (f64, f64),
 ) -> Vec<String> {
     let mut cmds = Vec::new();
+    let win = lua_quote(&format!("address:{address}"));
     let wants_float = actions.iter().any(|a| a == "float");
     let wants_center = actions.iter().any(|a| a == "center");
     let wants_pip = actions.iter().any(|a| a == "pip");
 
     if wants_pip {
         if !is_floating {
-            cmds.push(format!("dispatch togglefloating address:{address}"));
+            cmds.push(format!("hl.dsp.window.float({{ action = \"on\", window = {win} }})"));
         }
-        cmds.push(format!("dispatch pin address:{address}"));
-        cmds.push(format!("dispatch resizewindowpixel exact 25% 25%,address:{address}"));
-        cmds.push(format!("dispatch movewindowpixel exact 73% 71%,address:{address}"));
+        cmds.push(format!("hl.dsp.window.pin({{ action = \"on\", window = {win} }})"));
+        let w = parse_dim_px("25%", mon_size.0).unwrap_or(480);
+        let h = parse_dim_px("25%", mon_size.1).unwrap_or(270);
+        let x = parse_dim_px("73%", mon_size.0).unwrap_or(1402);
+        let y = parse_dim_px("71%", mon_size.1).unwrap_or(767);
+        cmds.push(format!("hl.dsp.window.resize({{ x = {w}, y = {h}, relative = false, window = {win} }})"));
+        cmds.push(format!("hl.dsp.window.move({{ x = {x}, y = {y}, relative = false, window = {win} }})"));
         return cmds;
     }
 
     if wants_float && !is_floating {
-        cmds.push(format!("dispatch togglefloating address:{address}"));
+        cmds.push(format!("hl.dsp.window.float({{ action = \"on\", window = {win} }})"));
     }
-    if !width.is_empty() && !height.is_empty() {
-        cmds.push(format!(
-            "dispatch resizewindowpixel exact {width} {height},address:{address}"
-        ));
+    if let (Some(w), Some(h)) = (parse_dim_px(width, mon_size.0), parse_dim_px(height, mon_size.1)) {
+        cmds.push(format!("hl.dsp.window.resize({{ x = {w}, y = {h}, relative = false, window = {win} }})"));
     }
     if wants_center {
-        cmds.push("dispatch centerwindow".into());
+        cmds.push(format!("hl.dsp.window.center({{ window = {win} }})"));
     }
     cmds
 }
 
 fn apply_batch(cmds: &[String]) {
-    if cmds.is_empty() {
-        return;
+    for cmd in cmds {
+        let _ = hypr_dispatch(cmd);
     }
-    let joined = cmds.join(" ; ");
-    let _ = Command::new("hyprctl").args(["--batch", &joined]).status();
 }
 
 fn socket2_path() -> Result<PathBuf, String> {
@@ -324,6 +370,7 @@ pub fn run_resizer(args: ResizerArgs) -> Result<(), String> {
             args.height.as_deref().unwrap_or(""),
             &args.actions,
             is_floating,
+            focused_monitor_size(),
         );
         apply_batch(&cmds);
         return Ok(());
@@ -392,7 +439,14 @@ pub fn run_resizer(args: ResizerArgs) -> Result<(), String> {
                         .and_then(|c| c["floating"].as_bool())
                 })
                 .unwrap_or(false);
-            let cmds = build_resize_batch(&addr, &rule.width, &rule.height, &rule.actions, is_floating);
+            let cmds = build_resize_batch(
+                &addr,
+                &rule.width,
+                &rule.height,
+                &rule.actions,
+                is_floating,
+                focused_monitor_size(),
+            );
             apply_batch(&cmds);
         }
     }
@@ -467,13 +521,14 @@ mod tests {
             "54%",
             &["float".into(), "center".into()],
             false,
+            (1920.0, 1080.0),
         );
         assert_eq!(
             cmds,
             vec![
-                "dispatch togglefloating address:0x123",
-                "dispatch resizewindowpixel exact 20% 54%,address:0x123",
-                "dispatch centerwindow",
+                "hl.dsp.window.float({ action = \"on\", window = \"address:0x123\" })",
+                "hl.dsp.window.resize({ x = 384, y = 583, relative = false, window = \"address:0x123\" })",
+                "hl.dsp.window.center({ window = \"address:0x123\" })",
             ]
         );
     }
