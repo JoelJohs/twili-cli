@@ -203,6 +203,8 @@ fn test_sddm_layout_preset_and_blurred_lock_wallpaper() {
     assert!(rendered.contains("Background=background.png"));
 
     let tmp = tempfile::tempdir().expect("tempdir");
+    let temp_cache = tempfile::tempdir().expect("tempdir for cache");
+    std::env::set_var("XDG_CACHE_HOME", temp_cache.path());
     let src_img = tmp.path().join("wall.png");
     let mut img = image::RgbaImage::new(64, 64);
     for p in img.pixels_mut() {
