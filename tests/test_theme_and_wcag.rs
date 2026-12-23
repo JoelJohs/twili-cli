@@ -2,7 +2,10 @@ use minijinja::{context, Environment};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::Mutex;
 use twili::theme::{contrast_ratio, get_standard_terminal_palette, relative_luminance};
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn test_relative_luminance_extremes() {
@@ -172,6 +175,7 @@ fn test_minijinja_template_rendering_all_targets() {
 
 #[test]
 fn test_sddm_layout_preset_and_blurred_lock_wallpaper() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
     let tmpl = std::fs::read_to_string("templates/sddm/theme.conf.j2").expect("read sddm template");
     let env = minijinja::Environment::new();
     let mut colors: HashMap<&str, &str> = HashMap::new();
@@ -213,4 +217,208 @@ fn test_sddm_layout_preset_and_blurred_lock_wallpaper() {
     img.save(&src_img).expect("save sample png");
     let blurred_path = twili::theme::generate_blurred_lock_wallpaper(src_img.to_str().unwrap());
     assert!(Path::new(&blurred_path).is_file(), "blurred lock wallpaper must exist");
+}
+
+fn ffmpeg_available() -> bool {
+    std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn setup_isolated_theme_env(
+    tmp: &Path,
+) -> (
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let home = tmp.join("home");
+    let config = tmp.join("config");
+    let state = tmp.join("state");
+    let cache = tmp.join("cache");
+    fs::create_dir_all(&home).expect("create home");
+    fs::create_dir_all(state.join("twili/repos/twili-cli")).expect("create state repos");
+    let templates = Path::new("templates").canonicalize().expect("templates dir");
+    std::os::unix::fs::symlink(&templates, state.join("twili/repos/twili-cli/templates"))
+        .expect("symlink templates");
+    std::env::set_var("HOME", &home);
+    std::env::set_var("XDG_CONFIG_HOME", &config);
+    std::env::set_var("XDG_STATE_HOME", &state);
+    std::env::set_var("XDG_CACHE_HOME", &cache);
+    (config, state, cache)
+}
+
+fn sample_theme_colors() -> HashMap<String, String> {
+    let mut colors: HashMap<String, String> = get_standard_terminal_palette("dark")
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    for k in [
+        "background",
+        "surface",
+        "surface_container_lowest",
+        "surface_container_low",
+        "surface_container",
+        "surface_container_high",
+        "surface_container_highest",
+        "on_surface",
+        "on_surface_variant",
+        "primary",
+        "on_primary",
+        "primary_container",
+        "on_primary_container",
+        "inverse_primary",
+        "secondary",
+        "outline",
+        "outline_variant",
+        "error",
+        "on_error",
+        "success",
+        "warning",
+        "scrim",
+    ] {
+        colors.entry(k.to_string()).or_insert_with(|| "#1e1e2e".to_string());
+    }
+    colors
+}
+
+fn save_solid_webp(path: &Path, rgb: [u8; 3]) {
+    image::RgbaImage::from_pixel(128, 128, image::Rgba([rgb[0], rgb[1], rgb[2], 255]))
+        .save(path)
+        .expect("save solid webp");
+}
+
+fn assert_dominant_channel(path: &Path, channel: usize) {
+    let img = image::open(path)
+        .unwrap_or_else(|e| panic!("open {}: {}", path.display(), e))
+        .to_rgba8();
+    let p = img.get_pixel(img.width() / 2, img.height() / 2);
+    assert!(
+        p[channel] > p[(channel + 1) % 3] + 80 && p[channel] > p[(channel + 2) % 3] + 80,
+        "{} must be dominated by channel {}, got {:?}",
+        path.display(),
+        channel,
+        p
+    );
+}
+
+#[test]
+fn test_resolve_lock_wallpaper_uses_distinct_outputs_per_source() {
+    if !ffmpeg_available() {
+        eprintln!("ffmpeg no disponible, omitiendo test de resolve_lock_wallpaper");
+        return;
+    }
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache = tmp.path().join("cache");
+    std::env::set_var("XDG_CACHE_HOME", &cache);
+
+    let red_src = tmp.path().join("red.webp");
+    let blue_src = tmp.path().join("blue.webp");
+    save_solid_webp(&red_src, [230, 30, 30]);
+    save_solid_webp(&blue_src, [30, 30, 230]);
+
+    let desktop = twili::theme::resolve_lock_wallpaper(&red_src, "lock_wallpaper.png");
+    let sddm = twili::theme::resolve_lock_wallpaper(&blue_src, "sddm_wallpaper.png");
+
+    let desktop_path = std::path::PathBuf::from(&desktop);
+    let sddm_path = std::path::PathBuf::from(&sddm);
+    assert_ne!(desktop_path, sddm_path);
+    assert_eq!(desktop_path, cache.join("twili/lock_wallpaper.png"));
+    assert_eq!(sddm_path, cache.join("twili/sddm_wallpaper.png"));
+    assert_dominant_channel(&desktop_path, 0);
+    assert_dominant_channel(&sddm_path, 2);
+}
+
+#[test]
+fn test_render_all_templates_keeps_desktop_and_sddm_lock_wallpapers_distinct() {
+    if !ffmpeg_available() {
+        eprintln!("ffmpeg no disponible, omitiendo test de render_all_templates");
+        return;
+    }
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (config_home, state_home, cache_home) = setup_isolated_theme_env(tmp.path());
+
+    let red_src = tmp.path().join("red.webp");
+    let blue_src = tmp.path().join("blue.webp");
+    save_solid_webp(&red_src, [230, 30, 30]);
+    save_solid_webp(&blue_src, [30, 30, 230]);
+    fs::write(
+        state_home.join("twili/sddm_wallpaper_path"),
+        blue_src.to_string_lossy().as_bytes(),
+    )
+    .expect("write sddm wallpaper path");
+
+    let state = twili::theme::ThemeState {
+        version: 1,
+        mode: "dark".into(),
+        mode_override: "dark".into(),
+        preset: "auto".into(),
+        wallpaper_path: Some(red_src.to_string_lossy().to_string()),
+        timestamp: "2026-01-01T00:00:00Z".into(),
+        colors: sample_theme_colors(),
+    };
+    twili::theme::render_all_templates(&state).expect("render_all_templates");
+
+    let desktop_raw = cache_home.join("twili/lock_wallpaper.png");
+    let sddm_raw = cache_home.join("twili/sddm_wallpaper.png");
+    let desktop_blur = cache_home.join("twili/lock_wallpaper_blurred.png");
+    let sddm_blur = cache_home.join("twili/sddm_wallpaper_blurred.png");
+    assert_ne!(desktop_raw, sddm_raw);
+    assert_dominant_channel(&desktop_raw, 0);
+    assert_dominant_channel(&sddm_raw, 2);
+    assert_dominant_channel(&desktop_blur, 0);
+    assert_dominant_channel(&sddm_blur, 2);
+
+    let sddm_conf = fs::read_to_string(state_home.join("twili/sddm_theme.conf"))
+        .expect("read sddm_theme.conf");
+    assert!(sddm_conf.contains("sddm_wallpaper.png"));
+    assert!(sddm_conf.contains("sddm_wallpaper_blurred.png"));
+    let colors_conf = fs::read_to_string(config_home.join("hypr/colors.conf"))
+        .expect("read hypr colors.conf");
+    assert!(colors_conf.contains("lock_wallpaper_blurred.png"));
+    assert!(!colors_conf.contains("sddm_wallpaper"));
+}
+
+#[test]
+fn test_render_all_templates_reuses_desktop_lock_wallpaper_when_sddm_source_matches() {
+    if !ffmpeg_available() {
+        eprintln!("ffmpeg no disponible, omitiendo test de render_all_templates");
+        return;
+    }
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (_config_home, state_home, cache_home) = setup_isolated_theme_env(tmp.path());
+
+    let red_src = tmp.path().join("red.webp");
+    save_solid_webp(&red_src, [230, 30, 30]);
+    fs::write(
+        state_home.join("twili/sddm_wallpaper_path"),
+        red_src.to_string_lossy().as_bytes(),
+    )
+    .expect("write sddm wallpaper path");
+
+    let state = twili::theme::ThemeState {
+        version: 1,
+        mode: "dark".into(),
+        mode_override: "dark".into(),
+        preset: "auto".into(),
+        wallpaper_path: Some(red_src.to_string_lossy().to_string()),
+        timestamp: "2026-01-01T00:00:00Z".into(),
+        colors: sample_theme_colors(),
+    };
+    twili::theme::render_all_templates(&state).expect("render_all_templates");
+
+    let desktop_raw = cache_home.join("twili/lock_wallpaper.png");
+    assert_dominant_channel(&desktop_raw, 0);
+    assert!(!cache_home.join("twili/sddm_wallpaper.png").exists());
+    assert!(!cache_home.join("twili/sddm_wallpaper_blurred.png").exists());
+
+    let sddm_conf = fs::read_to_string(state_home.join("twili/sddm_theme.conf"))
+        .expect("read sddm_theme.conf");
+    assert!(sddm_conf.contains("lock_wallpaper.png"));
+    assert!(sddm_conf.contains("lock_wallpaper_blurred.png"));
+    assert!(!sddm_conf.contains("sddm_wallpaper"));
 }

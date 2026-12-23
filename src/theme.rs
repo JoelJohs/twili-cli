@@ -680,7 +680,7 @@ fn find_templates_dir() -> PathBuf {
     PathBuf::from("/usr/share/twili/templates")
 }
 
-pub fn resolve_lock_wallpaper(wall_path: &Path) -> String {
+pub fn resolve_lock_wallpaper(wall_path: &Path, out_filename: &str) -> String {
     if !wall_path.is_file() {
         return "screenshot".to_string();
     }
@@ -691,7 +691,7 @@ pub fn resolve_lock_wallpaper(wall_path: &Path) -> String {
         .unwrap_or_default();
 
     if matches!(ext.as_str(), "mp4" | "webm" | "mkv" | "gif" | "webp") {
-        let png_path = crate::wallpaper::get_cache_dir().join("lock_wallpaper.png");
+        let png_path = crate::wallpaper::get_cache_dir().join(out_filename);
         if let Some(p) = png_path.parent() {
             let _ = fs::create_dir_all(p);
         }
@@ -1051,11 +1051,9 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         });
     }
 
-    let raw_lock_wallpaper = state
-        .wallpaper_path
-        .as_deref()
-        .map(Path::new)
-        .map(resolve_lock_wallpaper)
+    let desktop_src_path = state.wallpaper_path.as_deref().map(Path::new);
+    let raw_lock_wallpaper = desktop_src_path
+        .map(|p| resolve_lock_wallpaper(p, "lock_wallpaper.png"))
         .unwrap_or_else(|| "screenshot".to_string());
     let lock_wallpaper = generate_blurred_lock_wallpaper(&raw_lock_wallpaper);
     let sddm_src_path = read_sddm_wallpaper_path(&state_home)
@@ -1068,7 +1066,19 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         .unwrap_or_default();
     let sddm_is_video = matches!(sddm_ext.as_str(), "mp4" | "webm" | "mkv");
     let (sddm_background, sddm_blurred_background) = if let Some(ref sp) = sddm_src_path {
-        let resolved_sddm_img = resolve_lock_wallpaper(sp);
+        let same_source = desktop_src_path.is_some_and(|dp| {
+            dp == sp.as_path()
+                || dp
+                    .canonicalize()
+                    .ok()
+                    .zip(sp.canonicalize().ok())
+                    .is_some_and(|(a, b)| a == b)
+        });
+        let resolved_sddm_img = if same_source {
+            raw_lock_wallpaper.clone()
+        } else {
+            resolve_lock_wallpaper(sp, "sddm_wallpaper.png")
+        };
         let blurred = if resolved_sddm_img == raw_lock_wallpaper {
             lock_wallpaper.clone()
         } else {
