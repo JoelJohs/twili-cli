@@ -1690,8 +1690,13 @@ fn main() {
                     Some("dark" | "light" | "auto")
                 );
                 if no_wallpaper || (wallpaper.is_none() && scheme_is_color_mode) {
+                    let saved_mode = theme::load_theme_state()
+                        .map(|s| s.mode_override)
+                        .unwrap_or_else(|| "auto".to_string());
                     let target_mode = if scheme_is_color_mode {
                         scheme.as_deref().unwrap()
+                    } else if mode == "smart" {
+                        saved_mode.as_str()
                     } else {
                         &mode
                     };
