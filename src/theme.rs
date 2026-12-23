@@ -1003,9 +1003,7 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         TemplateTarget { name: "sddm", rel_path: "sddm/theme.conf.j2", out_path: state_home.join("twili/sddm_theme.conf"), embedded: Some(include_str!("../templates/sddm/theme.conf.j2")), only_if_parent_exists: false },
         // Targets opcionales estilo Caelestia: solo se escriben si la app existe en ~/.config
         TemplateTarget { name: "btop", rel_path: "extras/btop.theme", out_path: config_home.join("btop/themes/twili.theme"), embedded: Some("theme[main_bg]=\"{{ colors.background }}\"\ntheme[main_fg]=\"{{ colors.on_surface }}\"\ntheme[title]=\"{{ colors.primary }}\"\ntheme[hi_fg]=\"{{ colors.secondary }}\"\ntheme[selected_bg]=\"{{ colors.primary_container }}\"\ntheme[selected_fg]=\"{{ colors.on_primary_container }}\"\n"), only_if_parent_exists: true },
-        TemplateTarget { name: "cava", rel_path: "extras/cava.conf", out_path: config_home.join("cava/config"), embedded: Some("[color]\ngradient = 1\ngradient_color_1 = '{{ colors.primary }}'\ngradient_color_2 = '{{ colors.tertiary }}'\n"), only_if_parent_exists: true },
         TemplateTarget { name: "discord", rel_path: "extras/discord.scss", out_path: config_home.join("Vencord/themes/twili.theme.css"), embedded: Some(":root { --background-primary: {{ colors.background }}; --background-secondary: {{ colors.surface_container }}; --text-normal: {{ colors.on_surface }}; --brand-experiment: {{ colors.primary }}; }\n"), only_if_parent_exists: true },
-        TemplateTarget { name: "fuzzel", rel_path: "extras/fuzzel.ini", out_path: config_home.join("fuzzel/fuzzel.ini"), embedded: Some("[colors]\nbackground={{ colors.background_strip }}ee\ntext={{ colors.on_surface_strip }}ff\nmatch={{ colors.primary_strip }}ff\nselection={{ colors.primary_container_strip }}ff\nselection-text={{ colors.on_primary_container_strip }}ff\n"), only_if_parent_exists: true },
         TemplateTarget { name: "htop", rel_path: "extras/htop.theme", out_path: config_home.join("htop/twili.theme"), embedded: Some("# Twili htop palette: {{ colors.primary }} / {{ colors.surface }}\n"), only_if_parent_exists: true },
         TemplateTarget { name: "nvtop", rel_path: "extras/nvtop.colors", out_path: config_home.join("nvtop/nvtop.colors"), embedded: Some("background = {{ colors.background }}\nforeground = {{ colors.on_surface }}\naccent = {{ colors.primary }}\n"), only_if_parent_exists: true },
         TemplateTarget { name: "spicetify", rel_path: "extras/spicetify.ini", out_path: config_home.join("spicetify/Themes/Twili/color.ini"), embedded: Some("[Twili]\ntext = {{ colors.on_surface_strip }}\nsubtext = {{ colors.on_surface_variant_strip }}\nmain = {{ colors.background_strip }}\nsidebar = {{ colors.surface_container_strip }}\nbutton = {{ colors.primary_strip }}\n"), only_if_parent_exists: true },
@@ -1101,15 +1099,37 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
             has_face => has_face,
         }).map_err(|e| format!("Error renderizando {}: {}", t.name, e))?;
 
+        if t.name.starts_with("zen_") {
+            backup_if_unmanaged(&t.out_path);
+        }
+
         atomic_write(&t.out_path, &rendered)
             .map_err(|e| format!("Error escribiendo {}: {}", t.out_path.display(), e))?;
     }
 
     // Asegurar kvantum.kvconfig con theme=Twili
     let kvantum_general = config_home.join("Kvantum").join("kvantum.kvconfig");
+    backup_if_unmanaged(&kvantum_general);
     let _ = atomic_write(&kvantum_general, "[General]\ntheme=Twili\n");
 
     Ok(())
+}
+
+fn backup_if_unmanaged(path: &Path) {
+    if !path.is_file() {
+        return;
+    }
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let bak = path.with_file_name(format!("{fname}.twili-bak"));
+    if bak.exists() {
+        return;
+    }
+    if let Ok(content) = fs::read_to_string(path) {
+        if content.contains("Twili") {
+            return;
+        }
+    }
+    let _ = fs::copy(path, bak);
 }
 
 pub fn reload_all_components(mode: &str) {
