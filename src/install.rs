@@ -288,7 +288,7 @@ fn deploy_repo_entry(repo: &Path, entry: &ComponentDotfile, dry_run: bool) -> Re
         if src_path.is_dir() {
             let _ = Command::new("pkexec").args(["mkdir", "-p", target_base.to_str().unwrap_or("")]).status();
             let status = Command::new("pkexec")
-                .args(["cp", "-a", &format!("{}/.", src_path.display()), target_base.to_str().unwrap_or("")])
+                .args(["cp", "-r", "--no-preserve=ownership", &format!("{}/.", src_path.display()), target_base.to_str().unwrap_or("")])
                 .status()
                 .map_err(|e| format!("pkexec cp: {e}"))?;
             if !status.success() {
