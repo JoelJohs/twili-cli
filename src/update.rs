@@ -573,7 +573,11 @@ fn install_missing_manifest_packages(
 ) -> Result<(), String> {
     let mut required = Vec::new();
     for (repo, manifest_rel) in [(dots_repo, "packages.toml"), (shell_repo, "manifest.toml")] {
-        let Ok(content) = fs::read_to_string(repo.join(manifest_rel)) else { continue };
+        let content = git_output(repo, &["show", &format!("origin/main:{manifest_rel}")])
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .or_else(|| fs::read_to_string(repo.join(manifest_rel)).ok());
+        let Some(content) = content else { continue };
         let Ok(manifest) = toml::from_str::<ManifestFile>(&content) else { continue };
         required.extend(manifest.packages.pacman.keys().cloned());
         required.extend(manifest.packages.aur.keys().cloned());
@@ -737,6 +741,15 @@ pub fn run_update(dry_run: bool, force: bool, skip_cli_self_update: bool) -> Res
         self_update_cli(&cli_repo, &remote_cli, &mut state, dry_run, force)?;
     }
 
+    // Fase 2.5: Instalar paquetes nuevos antes de copiar archivos (leyendo origin/main)
+    install_missing_manifest_packages(
+        &dots_repo,
+        &shell_repo,
+        &state.enabled_components,
+        &state.disabled_components,
+        dry_run,
+    )?;
+
     // Fase 3: Diff y despliegue atómico
     let mut all_changed_sources = Vec::new();
     for (repo, manifest, rev_opt, remote_rev, changed) in [
@@ -770,15 +783,6 @@ pub fn run_update(dry_run: bool, force: bool, skip_cli_self_update: bool) -> Res
         }
         all_changed_sources.extend(rep.changed_sources);
     }
-
-    // Fase 3.5: Instalar paquetes nuevos declarados en el manifiesto
-    install_missing_manifest_packages(
-        &dots_repo,
-        &shell_repo,
-        &state.enabled_components,
-        &state.disabled_components,
-        dry_run,
-    )?;
 
     // Fase 4: Hooks y persistencia de estado
     run_post_hooks(&all_changed_sources, &dots_repo, dry_run);
