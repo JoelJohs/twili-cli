@@ -268,24 +268,26 @@ fn parse_dim_px(spec: &str, total: f64) -> Option<i64> {
     }
 }
 
-fn focused_monitor_size() -> (f64, f64) {
+fn focused_monitor_rect() -> (f64, f64, f64, f64) {
     let Ok(val) = hyprctl_json("monitors") else {
-        return (1920.0, 1080.0);
+        return (0.0, 0.0, 1920.0, 1080.0);
     };
     let Some(arr) = val.as_array() else {
-        return (1920.0, 1080.0);
+        return (0.0, 0.0, 1920.0, 1080.0);
     };
     let mon = arr
         .iter()
         .find(|m| m["focused"].as_bool() == Some(true))
         .or_else(|| arr.first());
     let Some(m) = mon else {
-        return (1920.0, 1080.0);
+        return (0.0, 0.0, 1920.0, 1080.0);
     };
+    let mx = m["x"].as_f64().unwrap_or(0.0);
+    let my = m["y"].as_f64().unwrap_or(0.0);
     let w = m["width"].as_f64().unwrap_or(1920.0);
     let h = m["height"].as_f64().unwrap_or(1080.0);
     let scale = m["scale"].as_f64().filter(|&s| s > 0.0).unwrap_or(1.0);
-    (w / scale, h / scale)
+    (mx, my, w / scale, h / scale)
 }
 
 pub fn build_resize_batch(
@@ -294,8 +296,9 @@ pub fn build_resize_batch(
     height: &str,
     actions: &[String],
     is_floating: bool,
-    mon_size: (f64, f64),
+    mon_rect: (f64, f64, f64, f64),
 ) -> Vec<String> {
+    let (mon_x, mon_y, mon_w, mon_h) = mon_rect;
     let mut cmds = Vec::new();
     let win = lua_quote(&format!("address:{address}"));
     let wants_float = actions.iter().any(|a| a == "float");
@@ -307,10 +310,10 @@ pub fn build_resize_batch(
             cmds.push(format!("hl.dsp.window.float({{ action = \"on\", window = {win} }})"));
         }
         cmds.push(format!("hl.dsp.window.pin({{ action = \"on\", window = {win} }})"));
-        let w = parse_dim_px("25%", mon_size.0).unwrap_or(480);
-        let h = parse_dim_px("25%", mon_size.1).unwrap_or(270);
-        let x = parse_dim_px("73%", mon_size.0).unwrap_or(1402);
-        let y = parse_dim_px("71%", mon_size.1).unwrap_or(767);
+        let w = parse_dim_px("25%", mon_w).unwrap_or(480);
+        let h = parse_dim_px("25%", mon_h).unwrap_or(270);
+        let x = mon_x.round() as i64 + parse_dim_px("73%", mon_w).unwrap_or(1402);
+        let y = mon_y.round() as i64 + parse_dim_px("71%", mon_h).unwrap_or(767);
         cmds.push(format!("hl.dsp.window.resize({{ x = {w}, y = {h}, relative = false, window = {win} }})"));
         cmds.push(format!("hl.dsp.window.move({{ x = {x}, y = {y}, relative = false, window = {win} }})"));
         return cmds;
@@ -319,7 +322,7 @@ pub fn build_resize_batch(
     if wants_float && !is_floating {
         cmds.push(format!("hl.dsp.window.float({{ action = \"on\", window = {win} }})"));
     }
-    if let (Some(w), Some(h)) = (parse_dim_px(width, mon_size.0), parse_dim_px(height, mon_size.1)) {
+    if let (Some(w), Some(h)) = (parse_dim_px(width, mon_w), parse_dim_px(height, mon_h)) {
         cmds.push(format!("hl.dsp.window.resize({{ x = {w}, y = {h}, relative = false, window = {win} }})"));
     }
     if wants_center {
@@ -370,7 +373,7 @@ pub fn run_resizer(args: ResizerArgs) -> Result<(), String> {
             args.height.as_deref().unwrap_or(""),
             &args.actions,
             is_floating,
-            focused_monitor_size(),
+            focused_monitor_rect(),
         );
         apply_batch(&cmds);
         return Ok(());
@@ -445,7 +448,7 @@ pub fn run_resizer(args: ResizerArgs) -> Result<(), String> {
                 &rule.height,
                 &rule.actions,
                 is_floating,
-                focused_monitor_size(),
+                focused_monitor_rect(),
             );
             apply_batch(&cmds);
         }
@@ -521,7 +524,7 @@ mod tests {
             "54%",
             &["float".into(), "center".into()],
             false,
-            (1920.0, 1080.0),
+            (0.0, 0.0, 1920.0, 1080.0),
         );
         assert_eq!(
             cmds,
@@ -530,6 +533,19 @@ mod tests {
                 "hl.dsp.window.resize({ x = 384, y = 583, relative = false, window = \"address:0x123\" })",
                 "hl.dsp.window.center({ window = \"address:0x123\" })",
             ]
+        );
+
+        let pip = build_resize_batch(
+            "0x456",
+            "",
+            "",
+            &["pip".into()],
+            false,
+            (1920.0, 100.0, 1920.0, 1080.0),
+        );
+        assert_eq!(
+            pip[3],
+            "hl.dsp.window.move({ x = 3322, y = 867, relative = false, window = \"address:0x456\" })"
         );
     }
 }
