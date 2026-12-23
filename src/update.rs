@@ -189,6 +189,80 @@ pub fn has_tracked_changes(repo: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn repo_head_rev(repo: &Path) -> Option<String> {
+    git_output(repo, &["rev-parse", "HEAD"])
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn privileged_entry_differs(repo: &Path, rev: &str, entry: &DotfileEntry) -> Result<bool, String> {
+    let src = entry.source.trim_end_matches('/');
+    let target_base = expand_target_path(&entry.target);
+    let listed = git_output(repo, &["ls-tree", "-r", rev, "--", src])?;
+    let entries: Vec<(String, String)> = String::from_utf8_lossy(&listed)
+        .lines()
+        .filter_map(|l| {
+            let (meta, path) = l.split_once('\t')?;
+            let git_mode = meta.split_whitespace().next()?.to_string();
+            Some((git_mode, path.trim().to_string()))
+        })
+        .collect();
+    if entries.is_empty() {
+        return Ok(false);
+    }
+    let specs: Vec<String> = entries.iter().map(|(_, rel)| format!("{rev}:{rel}")).collect();
+    let blobs = batch_blobs(repo, &specs)?;
+    for ((git_mode, rel), new_bytes) in entries.into_iter().zip(blobs) {
+        let dest = if rel == src {
+            target_base.clone()
+        } else if let Some(sub) = rel.strip_prefix(&format!("{src}/")) {
+            target_base.join(sub)
+        } else {
+            continue;
+        };
+        if git_mode == "120000" {
+            let link_target = String::from_utf8(new_bytes).map_err(|e| e.to_string())?;
+            if fs::read_link(&dest).ok().as_deref() != Some(Path::new(&link_target)) {
+                return Ok(true);
+            }
+        } else if fs::read(&dest).ok().as_deref() != Some(new_bytes.as_slice()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn list_privileged_pending(
+    repo: &Path,
+    manifest_rel: &str,
+    rev: &str,
+    enabled_components: &[String],
+    disabled_components: &[String],
+) -> Result<Vec<String>, String> {
+    let manifest_bytes = git_output(repo, &["show", &format!("{rev}:{manifest_rel}")])?;
+    let manifest_str = String::from_utf8(manifest_bytes).map_err(|e| e.to_string())?;
+    let manifest: ManifestFile = toml::from_str(&manifest_str).map_err(|e| e.to_string())?;
+    let mut pending = Vec::new();
+    for entry in manifest.dotfiles.values() {
+        if !entry.privileged
+            || !crate::install::is_component_enabled(
+                entry.component.as_deref(),
+                entry.optional,
+                enabled_components,
+                disabled_components,
+            )
+        {
+            continue;
+        }
+        if privileged_entry_differs(repo, rev, entry)? {
+            let src = entry.source.trim_end_matches('/');
+            pending.push(format!("{src} -> {}", entry.target));
+        }
+    }
+    Ok(pending)
+}
+
 fn fetch_origin_main(repo: &Path) -> Result<String, String> {
     if !repo.join(".git").is_dir() {
         return Err(format!(
@@ -269,6 +343,9 @@ pub fn deploy_manifest_repo_with_components(
         ));
     }
 
+    let head_rev = repo_head_rev(repo);
+    let effective_old_rev = old_rev.or(head_rev.as_deref());
+
     let mut report = DeployReport::default();
 
     for entry in manifest.dotfiles.values() {
@@ -282,15 +359,7 @@ pub fn deploy_manifest_repo_with_components(
         }
         let src = entry.source.trim_end_matches('/');
         if entry.privileged {
-            let changed = match old_rev {
-                Some(old) if old != new_rev => {
-                    let diff = git_output(repo, &["diff", "--name-only", old, new_rev, "--", src])?;
-                    !diff.is_empty()
-                }
-                None => true,
-                _ => false,
-            };
-            if changed {
+            if privileged_entry_differs(repo, new_rev, entry)? {
                 report.privileged_pending.push(format!("{src} -> {}", entry.target));
                 report.changed_sources.push(src.to_string());
             }
@@ -350,7 +419,7 @@ pub fn deploy_manifest_repo_with_components(
                     if cur_bytes == new_bytes {
                         continue;
                     }
-                    let locally_edited = old_rev
+                    let locally_edited = effective_old_rev
                         .and_then(|old| git_output(repo, &["show", &format!("{old}:{rel}")]).ok())
                         .is_some_and(|old_bytes| cur_bytes != old_bytes);
 
@@ -372,8 +441,8 @@ pub fn deploy_manifest_repo_with_components(
             report.changed_sources.push(rel);
         }
 
-        // Prune obsolete files removed/renamed since old_rev only if unmodified by the user
-        if let Some(old) = old_rev.filter(|o| *o != new_rev) {
+        // Prune obsolete files removed/renamed since effective_old_rev only if unmodified by the user
+        if let Some(old) = effective_old_rev.filter(|o| *o != new_rev) {
             if let Ok(old_listed) = git_output(repo, &["ls-tree", "-r", old, "--", src]) {
                 for line in String::from_utf8_lossy(&old_listed).lines() {
                     let Some((meta, rel)) = line.split_once('\t') else { continue };
@@ -639,8 +708,27 @@ pub fn run_update(dry_run: bool, force: bool, skip_cli_self_update: bool) -> Res
 
     disable_legacy_skwd_daemon(dry_run);
 
+    let dots_head = repo_head_rev(&dots_repo);
+    let shell_head = repo_head_rev(&shell_repo);
+
     if !cli_changed && !dots_changed && !shell_changed && !force {
         println!("Twili ya está actualizado en la última revisión.");
+        for (repo, manifest, rev) in [
+            (&dots_repo, "packages.toml", remote_dots.as_str()),
+            (&shell_repo, "manifest.toml", remote_shell.as_str()),
+        ] {
+            if let Ok(pending) = list_privileged_pending(
+                repo,
+                manifest,
+                rev,
+                &state.enabled_components,
+                &state.disabled_components,
+            ) {
+                for p in pending {
+                    println!("  ! Requiere sincronización manual con privilegios: {p}");
+                }
+            }
+        }
         return Ok(());
     }
 
@@ -651,11 +739,9 @@ pub fn run_update(dry_run: bool, force: bool, skip_cli_self_update: bool) -> Res
 
     // Fase 3: Diff y despliegue atómico
     let mut all_changed_sources = Vec::new();
-    let mut dots_priv_pending = false;
-    let mut shell_priv_pending = false;
-    for (is_dots, repo, manifest, rev_opt, remote_rev, changed) in [
-        (true, &dots_repo, "packages.toml", state.dots_rev.as_deref(), remote_dots.as_str(), dots_changed),
-        (false, &shell_repo, "manifest.toml", state.shell_rev.as_deref(), remote_shell.as_str(), shell_changed),
+    for (repo, manifest, rev_opt, remote_rev, changed) in [
+        (&dots_repo, "packages.toml", dots_head.as_deref(), remote_dots.as_str(), dots_changed),
+        (&shell_repo, "manifest.toml", shell_head.as_deref(), remote_shell.as_str(), shell_changed),
     ] {
         if !changed && !force {
             continue;
@@ -682,13 +768,6 @@ pub fn run_update(dry_run: bool, force: bool, skip_cli_self_update: bool) -> Res
         for p in &rep.privileged_pending {
             println!("  ! Requiere sincronización manual con privilegios: {p}");
         }
-        if !rep.privileged_pending.is_empty() {
-            if is_dots {
-                dots_priv_pending = true;
-            } else {
-                shell_priv_pending = true;
-            }
-        }
         all_changed_sources.extend(rep.changed_sources);
     }
 
@@ -704,16 +783,8 @@ pub fn run_update(dry_run: bool, force: bool, skip_cli_self_update: bool) -> Res
     // Fase 4: Hooks y persistencia de estado
     run_post_hooks(&all_changed_sources, &dots_repo, dry_run);
     if !dry_run {
-        if !dots_priv_pending {
-            state.dots_rev = Some(remote_dots);
-        } else {
-            println!("  ⚠ dots_rev no avanzado mientras haya archivos privilegiados pendientes.");
-        }
-        if !shell_priv_pending {
-            state.shell_rev = Some(remote_shell);
-        } else {
-            println!("  ⚠ shell_rev no avanzado mientras haya archivos privilegiados pendientes.");
-        }
+        state.dots_rev = Some(remote_dots);
+        state.shell_rev = Some(remote_shell);
         save_sync_state(&state)?;
     }
 
