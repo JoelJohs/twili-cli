@@ -1339,20 +1339,29 @@ fn apply_preset_with_mode(name: &str, mode_override: Option<&str>) -> Result<The
         return Err("No hay wallpaper previo para aplicar preset auto".into());
     }
 
-    let (seed_color, default_mode, scheme_type) = match clean.as_str() {
-        "dark" => ("#7b5ba6", "dark", "scheme-tonal-spot"),
-        "light" => ("#6750a4", "light", "scheme-tonal-spot"),
-        "pastel" => ("#c8a8e0", "dark", "scheme-fruit-salad"),
-        "solid" => ("#7c4dff", "dark", "scheme-fidelity"),
-        "cappuccino" => ("#c6a0f6", "dark", "scheme-expressive"),
-        "mocha" => ("#89b4fa", "dark", "scheme-content"),
-        "nord" => ("#88c0d0", "dark", "scheme-neutral"),
-        "dracula" => ("#bd93f9", "dark", "scheme-vibrant"),
-        "gruvbox" => ("#fabd2f", "dark", "scheme-tonal-spot"),
-        _ => return Err(format!("Preset desconocido: '{}'", clean)),
+    let (seed_color, default_mode, scheme_type): (&str, &str, String) = match clean.as_str() {
+        "dark" => ("#7b5ba6", "dark", "scheme-tonal-spot".into()),
+        "light" => ("#6750a4", "light", "scheme-tonal-spot".into()),
+        "pastel" => ("#c8a8e0", "dark", "scheme-fruit-salad".into()),
+        "solid" => ("#7c4dff", "dark", "scheme-fidelity".into()),
+        "cappuccino" => ("#c6a0f6", "dark", "scheme-expressive".into()),
+        "mocha" => ("#89b4fa", "dark", "scheme-content".into()),
+        "nord" => ("#88c0d0", "dark", "scheme-neutral".into()),
+        "dracula" => ("#bd93f9", "dark", "scheme-vibrant".into()),
+        "gruvbox" => ("#fabd2f", "dark", "scheme-tonal-spot".into()),
+        _ => {
+            if let Some(sp) = crate::scheme::find_scheme(&clean, None) {
+                (sp.seed, sp.mode, format!("scheme-{}", sp.variant))
+            } else {
+                return Err(format!("Preset desconocido: '{}'", clean));
+            }
+        }
     };
 
-    apply_seed_palette(&clean, seed_color, mode_override.or(Some(default_mode)), scheme_type)
+    let resolved_mode = mode_override
+        .filter(|&m| m == "dark" || m == "light")
+        .or(Some(default_mode));
+    apply_seed_palette(&clean, seed_color, resolved_mode, &scheme_type)
 }
 
 pub fn iso8601_now() -> String {
@@ -1462,9 +1471,8 @@ pub fn set_theme_mode(mode: &str) -> Result<ThemeState, String> {
         return Err(format!("Modo inválido '{}'. Debe ser 'dark', 'light' o 'auto'.", mode));
     }
     let _lock = acquire_theme_lock();
-    let _ = save_color_scheme(&clean);
 
-    let mut state = match load_theme_state() {
+    let state = match load_theme_state() {
         Some(s) => s,
         None => ThemeState {
             version: 1,
@@ -1477,21 +1485,23 @@ pub fn set_theme_mode(mode: &str) -> Result<ThemeState, String> {
         },
     };
 
-    state.mode_override = clean.clone();
-    save_theme_state(&state)?;
-
-    if state.preset != "auto" {
-        return apply_preset_with_mode(&state.preset, Some(&clean));
-    }
-
-    if let Some(wp) = &state.wallpaper_path {
+    let mut result = if state.preset != "auto" {
+        apply_preset_with_mode(&state.preset, Some(&clean))?
+    } else if let Some(wp) = &state.wallpaper_path {
         let p = PathBuf::from(wp);
         if p.is_file() {
-            return apply_theme_from_wallpaper_inner(&p, &clean, None);
+            apply_theme_from_wallpaper_inner(&p, &clean, None)?
+        } else {
+            apply_preset_with_mode(if clean == "light" { "light" } else { "dark" }, Some(&clean))?
         }
-    }
+    } else {
+        apply_preset_with_mode(if clean == "light" { "light" } else { "dark" }, Some(&clean))?
+    };
 
-    apply_preset_with_mode(if clean == "light" { "light" } else { "dark" }, Some(&clean))
+    result.mode_override = clean.clone();
+    save_theme_state(&result)?;
+    let _ = save_color_scheme(&clean);
+    Ok(result)
 }
 
 #[cfg(test)]
