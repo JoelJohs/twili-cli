@@ -735,10 +735,16 @@ pub fn generate_blurred_to(src_str: &str, out_filename: &str) -> String {
     if let Some(parent) = out_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    // Reuse a blur that is already newer than the source image.
-    if let (Ok(src_meta), Ok(out_meta)) = (fs::metadata(src_path), fs::metadata(&out_path)) {
-        if let (Ok(src_time), Ok(out_time)) = (src_meta.modified(), out_meta.modified()) {
-            if out_time >= src_time {
+    let stamp_path = out_path.with_extension("src");
+    let expected_stamp = fs::metadata(src_path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| format!("{src_str}\n{}:{}", d.as_secs(), d.subsec_nanos()));
+
+    if out_path.is_file() {
+        if let Some(ref stamp) = expected_stamp {
+            if fs::read_to_string(&stamp_path).ok().as_deref() == Some(stamp.as_str()) {
                 return out_path.to_string_lossy().into_owned();
             }
         }
@@ -752,6 +758,9 @@ pub fn generate_blurred_to(src_str: &str, out_filename: &str) -> String {
         let mut blurred = image::imageops::blur(&scaled, 18.0);
         apply_subtle_dither(&mut blurred);
         if blurred.save(&out_path).is_ok() && out_path.is_file() {
+            if let Some(ref stamp) = expected_stamp {
+                let _ = fs::write(&stamp_path, stamp);
+            }
             return out_path.to_string_lossy().into_owned();
         }
     }
@@ -762,6 +771,9 @@ pub fn generate_blurred_to(src_str: &str, out_filename: &str) -> String {
         .is_ok_and(|o| o.status.success())
         && out_path.is_file()
     {
+        if let Some(ref stamp) = expected_stamp {
+            let _ = fs::write(&stamp_path, stamp);
+        }
         return out_str;
     }
     src_str.to_string()
