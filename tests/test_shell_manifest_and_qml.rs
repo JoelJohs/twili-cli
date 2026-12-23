@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -324,19 +325,53 @@ fn test_hyprland_rules_consolidation_contract() {
     }
     let window_rules = fs::read_to_string(rules_dir.join("window_rules.lua"))
         .expect("failed to read window_rules.lua");
-    let workspaces = fs::read_to_string(rules_dir.join("workspaces.lua"))
-        .expect("failed to read workspaces.lua");
 
     assert!(
         !window_rules.contains("windowrulev2"),
         "window_rules.lua must not contain dead windowrulev2 assignments"
     );
     assert!(
-        !workspaces.contains("hl.window_rule"),
-        "workspaces.lua must not contain hl.window_rule (move to window_rules.lua)"
+        !rules_dir.join("workspaces.lua").exists(),
+        "workspaces.lua must not exist (gaps_out already handles one or multiple windows)"
     );
+}
+
+#[test]
+fn test_no_singleton_duplicated_across_paths_in_quickshell() {
+    let qs_dir = Path::new("../twili/quickshell");
+    if !qs_dir.is_dir() {
+        eprintln!("../twili/quickshell no presente, omitiendo");
+        return;
+    }
+
+    let mut qml_files = Vec::new();
+    collect_files_by_ext(qs_dir, &["qml"], &mut qml_files);
+
+    let mut singletons: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    for path in &qml_files {
+        let content = fs::read_to_string(path).expect("failed to read file");
+        if content.lines().any(|line| line.trim() == "pragma Singleton") {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                singletons
+                    .entry(stem.to_string())
+                    .or_default()
+                    .push(path.clone());
+            }
+        }
+    }
+
+    let duplicates: Vec<String> = singletons
+        .iter()
+        .filter(|(_, paths)| paths.len() > 1)
+        .map(|(name, paths)| {
+            let list: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+            format!("{}: {}", name, list.join(", "))
+        })
+        .collect();
+
     assert!(
-        workspaces.contains("hl.workspace_rule"),
-        "workspaces.lua must define hl.workspace_rule entries"
+        duplicates.is_empty(),
+        "Singleton QML types must not exist at multiple paths:\n{}",
+        duplicates.join("\n")
     );
 }
