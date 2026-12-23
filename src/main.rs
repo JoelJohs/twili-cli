@@ -991,8 +991,9 @@ fn run_guard() {
                         applied_label = Some(label);
                     }
                     let blur_passes = target_blur_passes(current_ac, read_configured_blur_passes());
+                    let lua_blur = format!("hl.config({{ decoration = {{ blur = {{ passes = {blur_passes} }} }} }})");
                     let _ = std::process::Command::new("hyprctl")
-                        .args(["keyword", "decoration:blur:passes", &blur_passes.to_string()])
+                        .args(["eval", &lua_blur])
                         .status();
                 }
 
