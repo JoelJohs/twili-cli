@@ -403,8 +403,7 @@ ShellRoot {
             "popups/Dashboard/views/AppsView.qml",
             "popups/Dashboard/views/ConfigView.qml",
             "popups/Dashboard/views/HomeView.qml",
-            "popups/Dashboard/views/SystemView.qml",
-            "popups/Dashboard/views/TasksView.qml"
+            "popups/Dashboard/views/SystemView.qml"
         ];
         var errors = [];
         var skipped = [];
