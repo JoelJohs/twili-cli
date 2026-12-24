@@ -1687,14 +1687,39 @@ fn main() {
         Commands::Stats { json: _, watch } => {
             use std::io::Write;
             if let Some(sec) = watch {
-                let duration = std::time::Duration::from_secs_f64(sec.max(0.1));
+                use std::time::{Duration, Instant};
+                let interval = Duration::from_secs_f64(sec.max(0.1));
+                let sample_step = Duration::from_millis(100);
+                let mut wait = Duration::from_millis(250).min(interval);
+                let mut gpu_samples: Vec<u32> = Vec::new();
                 loop {
-                    let hw = stats::collect_stats();
+                    let igpu_pct = stats::average_gpu_pct(&gpu_samples, || {
+                        stats::read_gpu_busy_percent().unwrap_or(0)
+                    });
+                    let hw = stats::collect_stats_with_igpu_pct(Some(igpu_pct));
                     let serialized = serde_json::to_string(&hw).unwrap();
                     if writeln!(std::io::stdout(), "{}", serialized).is_err() || std::io::stdout().flush().is_err() {
                         break;
                     }
-                    std::thread::sleep(duration);
+
+                    gpu_samples.clear();
+                    let wait_until = Instant::now() + wait;
+                    let mut next_sample = Instant::now() + sample_step;
+                    while next_sample <= wait_until {
+                        let now = Instant::now();
+                        if next_sample > now {
+                            std::thread::sleep(next_sample - now);
+                        }
+                        if let Some(v) = stats::read_gpu_busy_percent() {
+                            gpu_samples.push(v);
+                        }
+                        next_sample += sample_step;
+                    }
+                    let now = Instant::now();
+                    if now < wait_until {
+                        std::thread::sleep(wait_until - now);
+                    }
+                    wait = interval;
                 }
             } else {
                 let hw = stats::collect_stats();

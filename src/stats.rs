@@ -134,7 +134,7 @@ pub fn parse_dpm_sclk(content: &str) -> Option<u32> {
     None
 }
 
-fn read_igpu_stats() -> (u32, String) {
+fn read_igpu_stats_with_pct(igpu_pct_override: Option<u32>) -> (u32, String) {
     let mut pct = 0;
     let mut freq_mhz = 0;
 
@@ -143,7 +143,7 @@ fn read_igpu_stats() -> (u32, String) {
         let dev_dir = format!("/sys/class/drm/{}/device", card);
         let busy_path = format!("{}/gpu_busy_percent", dev_dir);
         if let Ok(s) = fs::read_to_string(&busy_path) {
-            pct = s.trim().parse::<u32>().unwrap_or(0);
+            pct = igpu_pct_override.unwrap_or_else(|| s.trim().parse::<u32>().unwrap_or(0));
 
             let sclk_path = format!("{}/pp_dpm_sclk", dev_dir);
             if let Ok(sclk_content) = fs::read_to_string(&sclk_path) {
@@ -174,6 +174,24 @@ fn read_igpu_stats() -> (u32, String) {
     }
 
     (pct, format!("{} MHz", freq_mhz))
+}
+
+pub fn read_gpu_busy_percent() -> Option<u32> {
+    for card in ["card1", "card0"] {
+        let busy_path = format!("/sys/class/drm/{}/device/gpu_busy_percent", card);
+        if let Ok(s) = fs::read_to_string(&busy_path) {
+            return Some(s.trim().parse::<u32>().unwrap_or(0));
+        }
+    }
+    None
+}
+
+pub fn average_gpu_pct<F: FnOnce() -> u32>(samples: &[u32], single: F) -> u32 {
+    if samples.is_empty() {
+        return single();
+    }
+    let sum: u64 = samples.iter().map(|&v| v as u64).sum();
+    (sum / samples.len() as u64) as u32
 }
 
 fn read_cpu_freq() -> String {
@@ -354,12 +372,16 @@ fn read_disks() -> Vec<DiskStats> {
 }
 
 pub fn collect_stats() -> HardwareStats {
+    collect_stats_with_igpu_pct(None)
+}
+
+pub fn collect_stats_with_igpu_pct(igpu_pct_override: Option<u32>) -> HardwareStats {
     let (cpu_total, cpu_idle) = read_proc_stat();
     let cpu_temp = find_hwmon_temp("k10temp");
     let igpu_temp = find_hwmon_temp("amdgpu");
     let nvme_temp = find_hwmon_temp("nvme");
     let (fan1, fan2) = find_fans();
-    let (igpu_pct, igpu_freq) = read_igpu_stats();
+    let (igpu_pct, igpu_freq) = read_igpu_stats_with_pct(igpu_pct_override);
     let freq = read_cpu_freq();
     let (mem_total, mem_avail, mem_used, mem_pct) = read_mem_info();
     let (rx, tx, iface) = read_network();
@@ -498,5 +520,12 @@ wlp1s0: 333 1 0 0 0 0 0 0 444 2 0 0 0 0 0 0
         assert_eq!(distinct.len(), 2);
         assert_eq!(distinct[0].mount, "/");
         assert_eq!(distinct[1].mount, "/boot");
+    }
+
+    #[test]
+    fn test_average_gpu_pct_and_empty_fallback() {
+        assert_eq!(average_gpu_pct(&[10, 20, 30], || panic!("no debe usar la lectura única")), 20);
+        assert_eq!(average_gpu_pct(&[7, 9], || panic!("no debe usar la lectura única")), 8);
+        assert_eq!(average_gpu_pct(&[], || 42), 42);
     }
 }
