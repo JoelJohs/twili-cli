@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 fn collect_files_by_ext(dir: &Path, extensions: &[&str], out: &mut Vec<PathBuf>) {
     if let Ok(entries) = fs::read_dir(dir) {
@@ -374,4 +376,147 @@ fn test_no_singleton_duplicated_across_paths_in_quickshell() {
         "Singleton QML types must not exist at multiple paths:\n{}",
         duplicates.join("\n")
     );
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).expect("create copy dir");
+    for entry in fs::read_dir(src).expect("read source dir") {
+        let entry = entry.expect("read dir entry");
+        let target = dst.join(entry.file_name());
+        if entry.file_type().expect("file type").is_dir() {
+            copy_dir_all(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("copy file");
+        }
+    }
+}
+
+const QUICKSHELL_LOADER_QML: &str = r#"import QtQuick
+import Quickshell
+import Quickshell.Io
+
+ShellRoot {
+    Component.onCompleted: {
+        var files = [
+            "Bar.qml",
+            "Dashboard.qml",
+            "popups/Dashboard/views/AppsView.qml",
+            "popups/Dashboard/views/ConfigView.qml",
+            "popups/Dashboard/views/HomeView.qml",
+            "popups/Dashboard/views/SystemView.qml",
+            "popups/Dashboard/views/TasksView.qml"
+        ];
+        var errors = [];
+        var skipped = [];
+        for (var i = 0; i < files.length; i++) {
+            var comp = Qt.createComponent(Qt.resolvedUrl(files[i]), Component.PreferSynchronous);
+            if (comp.status !== Component.Ready) {
+                var lines = comp.errorString().split("\n");
+                var other = [];
+                for (var j = 0; j < lines.length; j++) {
+                    var line = lines[j].trim();
+                    if (line !== "" && line.indexOf("No PanelWindow backend loaded") === -1) {
+                        other.push(line);
+                    }
+                }
+                if (other.length === 0) {
+                    skipped.push(files[i]);
+                } else {
+                    errors.push(files[i] + ": " + other.join(" "));
+                }
+            }
+        }
+        if (skipped.length > 0) {
+            console.log("LOAD_SKIPPED: " + skipped.join(", "));
+        }
+        if (errors.length === 0) {
+            console.log("LOAD_OK");
+        } else {
+            console.log("LOAD_ERROR: " + errors.join(" | "));
+        }
+        Qt.quit();
+    }
+}
+"#;
+
+#[test]
+fn test_quickshell_shell_loads_in_isolated_copy() {
+    let qs_dir = Path::new("../twili/quickshell");
+    if !qs_dir.is_dir() {
+        eprintln!("../twili/quickshell no presente, omitiendo test de carga de la shell");
+        return;
+    }
+    if !Command::new("quickshell")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        eprintln!("quickshell no instalado, omitiendo test de carga de la shell");
+        return;
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let config = tmp.path().join("config");
+    let state = tmp.path().join("state");
+    let cache = tmp.path().join("cache");
+    let runtime = tmp.path().join("runtime");
+    for dir in [&home, &config, &state, &cache, &runtime] {
+        fs::create_dir_all(dir).expect("create isolated dir");
+    }
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700))
+        .expect("runtime dir must be 0700");
+
+    let shell_dir = tmp.path().join("quickshell");
+    copy_dir_all(qs_dir, &shell_dir);
+    fs::write(shell_dir.join("shell.qml"), QUICKSHELL_LOADER_QML)
+        .expect("write minimal shell.qml in copy only");
+
+    let log_path = tmp.path().join("quickshell-load.log");
+    let out = fs::File::create(&log_path).expect("create load log");
+    let err = out.try_clone().expect("clone load log");
+    let mut child = Command::new("quickshell")
+        .arg("-p")
+        .arg(&shell_dir)
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY")
+        .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &config)
+        .env("XDG_STATE_HOME", &state)
+        .env("XDG_CACHE_HOME", &cache)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env("QT_QPA_PLATFORM", "offscreen")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+        .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent")
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err))
+        .spawn()
+        .expect("spawn quickshell");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let log = fs::read_to_string(&log_path).unwrap_or_default();
+        if log.contains("LOAD_OK") {
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        if log.contains("LOAD_ERROR") {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("La shell no carga sus componentes:\n{}", log);
+        }
+        if let Some(status) = child.try_wait().expect("wait quickshell") {
+            let log = fs::read_to_string(&log_path).unwrap_or_default();
+            panic!("quickshell terminó con {} antes de LOAD_OK:\n{}", status, log);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let log = fs::read_to_string(&log_path).unwrap_or_default();
+            panic!("Timeout de 20 s cargando la shell en copia aislada:\n{}", log);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
