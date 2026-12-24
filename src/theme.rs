@@ -6,15 +6,121 @@ use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+fn default_style_name() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThemeState {
     pub version: u32,
     pub mode: String,
     pub mode_override: String,
     pub preset: String,
+    #[serde(default = "default_style_name")]
+    pub style: String,
     pub wallpaper_path: Option<String>,
     pub timestamp: String,
     pub colors: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct StyleSpec {
+    pub name: &'static str,
+    matugen_type: Option<&'static str>,
+    s_dark: (f64, f64),
+    s_light: (f64, f64),
+    l_dark: (f64, f64),
+    l_light: (f64, f64),
+    surface_s_max_dark: f64,
+    surface_s_max_light: f64,
+}
+
+const STYLE_TABLE: &[StyleSpec] = &[
+    StyleSpec {
+        name: "auto",
+        matugen_type: None,
+        s_dark: (0.32, 0.72),
+        s_light: (0.40, 0.80),
+        l_dark: (0.72, 0.84),
+        l_light: (0.32, 0.46),
+        surface_s_max_dark: 0.18,
+        surface_s_max_light: 0.20,
+    },
+    StyleSpec {
+        name: "pastel",
+        matugen_type: Some("scheme-tonal-spot"),
+        s_dark: (0.35, 0.60),
+        s_light: (0.35, 0.60),
+        l_dark: (0.80, 0.86),
+        l_light: (0.32, 0.46),
+        surface_s_max_dark: 0.18,
+        surface_s_max_light: 0.18,
+    },
+    StyleSpec {
+        name: "vivid",
+        matugen_type: Some("scheme-vibrant"),
+        s_dark: (0.75, 1.00),
+        s_light: (0.75, 1.00),
+        l_dark: (0.60, 0.70),
+        l_light: (0.32, 0.46),
+        surface_s_max_dark: 0.30,
+        surface_s_max_light: 0.30,
+    },
+    StyleSpec {
+        name: "solid",
+        matugen_type: Some("scheme-fidelity"),
+        s_dark: (0.40, 0.65),
+        s_light: (0.40, 0.65),
+        l_dark: (0.58, 0.66),
+        l_light: (0.32, 0.46),
+        surface_s_max_dark: 0.12,
+        surface_s_max_light: 0.12,
+    },
+    StyleSpec {
+        name: "expressive",
+        matugen_type: Some("scheme-expressive"),
+        s_dark: (0.45, 0.80),
+        s_light: (0.45, 0.80),
+        l_dark: (0.70, 0.80),
+        l_light: (0.32, 0.46),
+        surface_s_max_dark: 0.25,
+        surface_s_max_light: 0.25,
+    },
+    StyleSpec {
+        name: "neutral",
+        matugen_type: Some("scheme-neutral"),
+        s_dark: (0.00, 0.18),
+        s_light: (0.00, 0.18),
+        l_dark: (0.72, 0.82),
+        l_light: (0.32, 0.46),
+        surface_s_max_dark: 0.08,
+        surface_s_max_light: 0.08,
+    },
+    StyleSpec {
+        name: "mono",
+        matugen_type: Some("scheme-monochrome"),
+        s_dark: (0.0, 0.0),
+        s_light: (0.0, 0.0),
+        l_dark: (0.80, 0.90),
+        l_light: (0.32, 0.46),
+        surface_s_max_dark: 0.0,
+        surface_s_max_light: 0.0,
+    },
+];
+
+fn default_style() -> &'static StyleSpec {
+    &STYLE_TABLE[0]
+}
+
+pub fn style_spec(name: &str) -> Option<&'static StyleSpec> {
+    let clean = name.trim().to_lowercase();
+    STYLE_TABLE.iter().find(|s| s.name == clean)
+}
+
+fn resolve_style_name(name: &str) -> String {
+    style_spec(name)
+        .map(|s| s.name.to_string())
+        .unwrap_or_else(|| "auto".to_string())
 }
 
 pub fn get_state_dir() -> PathBuf {
@@ -211,86 +317,104 @@ pub fn ensure_wcag_contrast(fg_hex: &str, bg_hex: &str, min_contrast: f64, _is_d
         return fg_hex.to_string();
     }
     let (r, g, b) = hex_to_rgb(fg_hex);
-    let (h, s, mut l) = rgb_to_hsl(r, g, b);
-    let mut current_hex = fg_hex.to_string();
-
+    let (h, s, l) = rgb_to_hsl(r, g, b);
     let bg_lum = relative_luminance(bg_hex);
-    let lighten = bg_lum < 0.5;
+    let preferred_lighten = bg_lum < 0.5;
 
-    if lighten {
-        while l < 0.98 && contrast_ratio(&current_hex, bg_hex) < min_contrast {
-            l += 0.02;
-            let (nr, ng, nb) = hsl_to_rgb(h, s, l);
-            current_hex = rgb_to_hex(nr, ng, nb);
+    let adjust_towards = |lighten: bool| -> String {
+        let mut current_l = l;
+        let mut current_hex = fg_hex.to_string();
+        if lighten {
+            while current_l < 1.0 && contrast_ratio(&current_hex, bg_hex) < min_contrast {
+                current_l = (current_l + 0.02).min(1.0);
+                let (nr, ng, nb) = hsl_to_rgb(h, s, current_l);
+                current_hex = rgb_to_hex(nr, ng, nb);
+            }
+        } else {
+            while current_l > 0.0 && contrast_ratio(&current_hex, bg_hex) < min_contrast {
+                current_l = (current_l - 0.02).max(0.0);
+                let (nr, ng, nb) = hsl_to_rgb(h, s, current_l);
+                current_hex = rgb_to_hex(nr, ng, nb);
+            }
         }
-    } else {
-        while l > 0.05 && contrast_ratio(&current_hex, bg_hex) < min_contrast {
-            l -= 0.02;
-            let (nr, ng, nb) = hsl_to_rgb(h, s, l);
-            current_hex = rgb_to_hex(nr, ng, nb);
-        }
+        current_hex
+    };
+
+    let preferred = adjust_towards(preferred_lighten);
+    if contrast_ratio(&preferred, bg_hex) >= min_contrast {
+        return preferred;
     }
-
-    current_hex
+    let opposite = adjust_towards(!preferred_lighten);
+    if contrast_ratio(&opposite, bg_hex) >= min_contrast {
+        return opposite;
+    }
+    if contrast_ratio("#ffffff", bg_hex) >= contrast_ratio("#000000", bg_hex) {
+        "#ffffff".to_string()
+    } else {
+        "#000000".to_string()
+    }
 }
 
-pub fn refine_accent_color(hex: &str, is_dark: bool) -> String {
+fn refine_accent_color_with_style(hex: &str, is_dark: bool, spec: &StyleSpec) -> String {
     let (r, g, b) = hex_to_rgb(hex);
     let (h, mut s, mut l) = rgb_to_hsl(r, g, b);
 
-    if is_dark {
-        // En fondos oscuros, evitar acentos lavados/grises (s < 0.32) o estridentes (s > 0.72)
-        let clamped_s = s.clamp(0.32, 0.72);
-        // Tono óptimo para legibilidad y WCAG AA en modo oscuro: L entre 0.72 y 0.84
-        let clamped_l = l.clamp(0.72, 0.84);
-        if (clamped_s - s).abs() < 1e-4 && (clamped_l - l).abs() < 1e-4 {
-            return hex.to_string();
-        }
-        s = clamped_s;
-        l = clamped_l;
-    } else {
-        // En fondos claros, acentos con saturación y luminosidad controlada
-        let clamped_s = s.clamp(0.40, 0.80);
-        let clamped_l = l.clamp(0.32, 0.46);
-        if (clamped_s - s).abs() < 1e-4 && (clamped_l - l).abs() < 1e-4 {
-            return hex.to_string();
-        }
-        s = clamped_s;
-        l = clamped_l;
+    let (s_min, s_max) = if is_dark { spec.s_dark } else { spec.s_light };
+    let (l_min, l_max) = if is_dark { spec.l_dark } else { spec.l_light };
+    let clamped_s = s.clamp(s_min, s_max);
+    let clamped_l = l.clamp(l_min, l_max);
+    if (clamped_s - s).abs() < 1e-4 && (clamped_l - l).abs() < 1e-4 {
+        return hex.to_string();
     }
+    s = clamped_s;
+    l = clamped_l;
+
+    let (nr, ng, nb) = hsl_to_rgb(h, s, l);
+    rgb_to_hex(nr, ng, nb)
+}
+
+pub fn refine_accent_color(hex: &str, is_dark: bool) -> String {
+    refine_accent_color_with_style(hex, is_dark, default_style())
+}
+
+fn refine_surface_color_with_style(
+    hex: &str,
+    is_dark: bool,
+    target_min_l: f64,
+    target_max_l: f64,
+    surface_s_max: f64,
+) -> String {
+    let (r, g, b) = hex_to_rgb(hex);
+    let (h, mut s, mut l) = rgb_to_hsl(r, g, b);
+
+    // Limitar la saturación del fondo para evitar niebla o tinte sucio.
+    let clamped_s = s.min(surface_s_max);
+    let clamped_l = if is_dark {
+        l.clamp(target_min_l, target_max_l)
+    } else {
+        // En modo claro, mantener fondos limpios con saturación controlada.
+        let light_min = 1.0 - target_max_l;
+        let light_max = 1.0 - target_min_l;
+        l.clamp(light_min, light_max)
+    };
+    if (clamped_s - s).abs() < 1e-4 && (clamped_l - l).abs() < 1e-4 {
+        return hex.to_string();
+    }
+    s = clamped_s;
+    l = clamped_l;
 
     let (nr, ng, nb) = hsl_to_rgb(h, s, l);
     rgb_to_hex(nr, ng, nb)
 }
 
 pub fn refine_surface_color(hex: &str, is_dark: bool, target_min_l: f64, target_max_l: f64) -> String {
-    let (r, g, b) = hex_to_rgb(hex);
-    let (h, mut s, mut l) = rgb_to_hsl(r, g, b);
-
-    if is_dark {
-        // En modo oscuro, limitar la saturación del fondo para evitar niebla o tinte sucio
-        let clamped_s = s.min(0.18);
-        let clamped_l = l.clamp(target_min_l, target_max_l);
-        if (clamped_s - s).abs() < 1e-4 && (clamped_l - l).abs() < 1e-4 {
-            return hex.to_string();
-        }
-        s = clamped_s;
-        l = clamped_l;
+    let spec = default_style();
+    let surface_s_max = if is_dark {
+        spec.surface_s_max_dark
     } else {
-        // En modo claro, mantener fondos limpios con saturación controlada
-        let clamped_s = s.min(0.20);
-        let light_min = 1.0 - target_max_l;
-        let light_max = 1.0 - target_min_l;
-        let clamped_l = l.clamp(light_min, light_max);
-        if (clamped_s - s).abs() < 1e-4 && (clamped_l - l).abs() < 1e-4 {
-            return hex.to_string();
-        }
-        s = clamped_s;
-        l = clamped_l;
-    }
-
-    let (nr, ng, nb) = hsl_to_rgb(h, s, l);
-    rgb_to_hex(nr, ng, nb)
+        spec.surface_s_max_light
+    };
+    refine_surface_color_with_style(hex, is_dark, target_min_l, target_max_l, surface_s_max)
 }
 
 fn shortest_angle_dist(a: f64, b: f64) -> f64 {
@@ -464,6 +588,14 @@ fn synthesize_ansi_palette(
 }
 
 pub(crate) fn parse_matugen_palette(json_data: &serde_json::Value, req_mode: &str) -> (String, HashMap<String, String>) {
+    parse_matugen_palette_with_style(json_data, req_mode, default_style())
+}
+
+pub(crate) fn parse_matugen_palette_with_style(
+    json_data: &serde_json::Value,
+    req_mode: &str,
+    spec: &StyleSpec,
+) -> (String, HashMap<String, String>) {
     let mode = req_mode.to_string();
     let is_dark = mode == "dark";
 
@@ -497,15 +629,15 @@ pub(crate) fn parse_matugen_palette(json_data: &serde_json::Value, req_mode: &st
 
     // Primary, Secondary, Tertiary accents with chroma & tone curves
     let raw_primary = get_color("primary", "#c8a8e0");
-    let primary = refine_accent_color(&raw_primary, is_dark);
+    let primary = refine_accent_color_with_style(&raw_primary, is_dark, spec);
     colors.insert("primary".into(), primary.clone());
 
     let raw_secondary = get_color("secondary", "#d4b0e8");
-    let secondary = refine_accent_color(&raw_secondary, is_dark);
+    let secondary = refine_accent_color_with_style(&raw_secondary, is_dark, spec);
     colors.insert("secondary".into(), secondary.clone());
 
     let raw_tertiary = get_color("tertiary", if is_dark { "#efb8c8" } else { "#7d5260" });
-    let tertiary = refine_accent_color(&raw_tertiary, is_dark);
+    let tertiary = refine_accent_color_with_style(&raw_tertiary, is_dark, spec);
     colors.insert("tertiary".into(), tertiary.clone());
 
     let raw_on_primary = get_color("on_primary", if is_dark { "#3b255a" } else { "#1a1520" });
@@ -541,15 +673,20 @@ pub(crate) fn parse_matugen_palette(json_data: &serde_json::Value, req_mode: &st
     let raw_surface_highest = get_color("surface_container_highest", if is_dark { "#36333a" } else { "#e6dde5" });
     let raw_surface_variant = get_color("surface_variant", if is_dark { "#49454f" } else { "#e7e0ec" });
 
-    colors.insert("surface".into(), refine_surface_color(&raw_surface, is_dark, 0.06, 0.12));
-    colors.insert("surface_dim".into(), refine_surface_color(&raw_surface_dim, is_dark, 0.05, 0.12));
-    colors.insert("surface_bright".into(), refine_surface_color(&raw_surface_bright, is_dark, 0.18, 0.28));
-    colors.insert("surface_container_lowest".into(), refine_surface_color(&raw_surface_lowest, is_dark, 0.03, 0.08));
-    colors.insert("surface_container_low".into(), refine_surface_color(&raw_surface_low, is_dark, 0.09, 0.14));
-    colors.insert("surface_container".into(), refine_surface_color(&raw_surface_container, is_dark, 0.11, 0.16));
-    colors.insert("surface_container_high".into(), refine_surface_color(&raw_surface_high, is_dark, 0.15, 0.20));
-    colors.insert("surface_container_highest".into(), refine_surface_color(&raw_surface_highest, is_dark, 0.18, 0.24));
-    colors.insert("surface_variant".into(), refine_surface_color(&raw_surface_variant, is_dark, 0.22, 0.32));
+    let surface_s_max = if is_dark {
+        spec.surface_s_max_dark
+    } else {
+        spec.surface_s_max_light
+    };
+    colors.insert("surface".into(), refine_surface_color_with_style(&raw_surface, is_dark, 0.06, 0.12, surface_s_max));
+    colors.insert("surface_dim".into(), refine_surface_color_with_style(&raw_surface_dim, is_dark, 0.05, 0.12, surface_s_max));
+    colors.insert("surface_bright".into(), refine_surface_color_with_style(&raw_surface_bright, is_dark, 0.18, 0.28, surface_s_max));
+    colors.insert("surface_container_lowest".into(), refine_surface_color_with_style(&raw_surface_lowest, is_dark, 0.03, 0.08, surface_s_max));
+    colors.insert("surface_container_low".into(), refine_surface_color_with_style(&raw_surface_low, is_dark, 0.09, 0.14, surface_s_max));
+    colors.insert("surface_container".into(), refine_surface_color_with_style(&raw_surface_container, is_dark, 0.11, 0.16, surface_s_max));
+    colors.insert("surface_container_high".into(), refine_surface_color_with_style(&raw_surface_high, is_dark, 0.15, 0.20, surface_s_max));
+    colors.insert("surface_container_highest".into(), refine_surface_color_with_style(&raw_surface_highest, is_dark, 0.18, 0.24, surface_s_max));
+    colors.insert("surface_variant".into(), refine_surface_color_with_style(&raw_surface_variant, is_dark, 0.22, 0.32, surface_s_max));
 
     // Raw text & icon tokens from matugen
     let raw_on_surface = get_color("on_surface", if is_dark { "#e7e0e8" } else { "#1d1b1e" });
@@ -1237,21 +1374,70 @@ pub fn extract_thumbnail_if_animated(wall_path: &Path) -> PathBuf {
     wall_path.to_path_buf()
 }
 
+pub fn compute_wallpaper_palette(
+    wall_path: &Path,
+    mode_arg: &str,
+    style: &StyleSpec,
+    scheme_type: Option<&str>,
+) -> Result<(String, HashMap<String, String>), String> {
+    let resolved_mode = if mode_arg == "light" { "light" } else { "dark" };
+    let effective_scheme = if let Some(t) = style.matugen_type {
+        Some(t.to_string())
+    } else if let Some(t) = scheme_type {
+        Some(t.to_string())
+    } else {
+        crate::wallpaper::find_catalog_entry(wall_path).map(|e| e.suggested_scheme)
+    };
+    let target_img = extract_thumbnail_if_animated(wall_path);
+    let mut cmd = Command::new("matugen");
+    cmd.arg("image")
+        .arg(&target_img)
+        .args(["-m", resolved_mode, "-j", "hex", "--source-color-index", "0"]);
+    if let Some(st) = effective_scheme.as_deref() {
+        cmd.args(["-t", st]);
+    }
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Fallo al ejecutar matugen: {}", e))?;
+
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("matugen error: {}", err));
+    }
+
+    let json_data: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("Error decodificando json de matugen: {}", e))?;
+
+    Ok(parse_matugen_palette_with_style(&json_data, resolved_mode, style))
+}
+
 pub fn apply_theme_from_wallpaper(
     wall_path: &Path,
     mode_arg: &str,
     scheme_type: Option<&str>,
 ) -> Result<ThemeState, String> {
     let _lock = acquire_theme_lock();
-    apply_theme_from_wallpaper_inner(wall_path, mode_arg, scheme_type)
+    apply_theme_from_wallpaper_inner(wall_path, mode_arg, scheme_type, None)
 }
 
 fn apply_theme_from_wallpaper_inner(
     wall_path: &Path,
     mode_arg: &str,
     scheme_type: Option<&str>,
+    style_override: Option<&str>,
 ) -> Result<ThemeState, String> {
     let current_state = load_theme_state();
+    let stored_style = current_state
+        .as_ref()
+        .map(|s| resolve_style_name(&s.style))
+        .unwrap_or_else(|| "auto".to_string());
+    let requested_style = style_override
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or(stored_style);
+    let style = style_spec(&requested_style)
+        .ok_or_else(|| format!("Estilo desconocido: '{}'", requested_style))?;
+    let style_name = style.name.to_string();
 
     let saved_scheme = read_color_scheme();
     let mode_override = current_state
@@ -1268,40 +1454,21 @@ fn apply_theme_from_wallpaper_inner(
         "dark"
     };
 
-    // Inhibit redundant background apply only when wallpaper AND effective mode match
-    if (mode_arg == "smart" || mode_arg == "auto") && scheme_type.is_none() {
+    // Inhibit redundant background apply only when wallpaper, effective mode and style match
+    if style_override.is_none() && (mode_arg == "smart" || mode_arg == "auto") && scheme_type.is_none() {
         if let Some(ref state) = current_state {
-            if let Some(ref wp) = state.wallpaper_path {
-                if Path::new(wp) == wall_path && state.mode == req_mode {
-                    eprintln!("Inhibiendo llamada redundante de post-procesado para '{}'", wall_path.display());
-                    return Ok(state.clone());
+            if state.preset == "auto" && state.style == style_name {
+                if let Some(ref wp) = state.wallpaper_path {
+                    if Path::new(wp) == wall_path && state.mode == req_mode {
+                        eprintln!("Inhibiendo llamada redundante de post-procesado para '{}'", wall_path.display());
+                        return Ok(state.clone());
+                    }
                 }
             }
         }
     }
 
-    let target_img = extract_thumbnail_if_animated(wall_path);
-    let mut cmd = Command::new("matugen");
-    cmd.arg("image")
-        .arg(&target_img)
-        .args(["-m", req_mode, "-j", "hex", "--source-color-index", "0"]);
-    if let Some(st) = scheme_type {
-        cmd.args(["-t", st]);
-    }
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Fallo al ejecutar matugen: {}", e))?;
-
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("matugen error: {}", err));
-    }
-
-    let json_data: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("Error decodificando json de matugen: {}", e))?;
-
-    let (resolved_mode, colors) = parse_matugen_palette(&json_data, req_mode);
+    let (resolved_mode, colors) = compute_wallpaper_palette(wall_path, req_mode, style, scheme_type)?;
     let now_str = iso8601_now();
 
     let new_mode_override = if mode_arg == "dark" || mode_arg == "light" {
@@ -1316,6 +1483,7 @@ fn apply_theme_from_wallpaper_inner(
         mode: resolved_mode,
         mode_override: new_mode_override,
         preset: "auto".into(),
+        style: style_name,
         wallpaper_path: Some(wall_path.to_string_lossy().to_string()),
         timestamp: now_str,
         colors,
@@ -1342,7 +1510,7 @@ fn apply_preset_with_mode(name: &str, mode_override: Option<&str>) -> Result<The
                 let p = PathBuf::from(wp);
                 if p.is_file() {
                     let m = mode_override.unwrap_or("smart");
-                    return apply_theme_from_wallpaper_inner(&p, m, None);
+                    return apply_theme_from_wallpaper_inner(&p, m, None, None);
                 }
             }
         }
@@ -1402,6 +1570,13 @@ pub fn apply_seed_palette(
         _ => "dark",
     };
 
+    let current = load_theme_state();
+    let style_name = current
+        .as_ref()
+        .map(|s| resolve_style_name(&s.style))
+        .unwrap_or_else(|| "auto".to_string());
+    let spec = style_spec(&style_name).unwrap_or_else(default_style);
+
     let output = Command::new("matugen")
         .args([
             "color",
@@ -1425,9 +1600,8 @@ pub fn apply_seed_palette(
     let json_data: serde_json::Value = serde_json::from_slice(&output.stdout)
         .map_err(|e| format!("Error decodificando json de matugen: {}", e))?;
 
-    let (resolved_mode, colors) = parse_matugen_palette(&json_data, mode);
+    let (resolved_mode, colors) = parse_matugen_palette_with_style(&json_data, mode, spec);
 
-    let current = load_theme_state();
     let wp = current.and_then(|s| s.wallpaper_path);
     let now_str = iso8601_now();
 
@@ -1436,6 +1610,7 @@ pub fn apply_seed_palette(
         mode: resolved_mode,
         mode_override: mode_override.unwrap_or("auto").to_string(),
         preset: label.to_string(),
+        style: style_name,
         wallpaper_path: wp,
         timestamp: now_str,
         colors,
@@ -1453,26 +1628,79 @@ pub fn generate_palette_preview(img_path: &Path, mode_arg: &str) -> Result<serde
         "dark" | "light" => mode_arg,
         _ => "dark",
     };
-    let output = Command::new("matugen")
-        .args([
-            "image",
-            img_path.to_str().unwrap_or(""),
-            "-m",
-            resolved_mode,
-            "-j",
-            "hex",
-            "--source-color-index",
-            "0",
-        ])
-        .output()
-        .map_err(|e| format!("Fallo al ejecutar matugen: {e}"))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    let json_data: serde_json::Value =
-        serde_json::from_slice(&output.stdout).map_err(|e| format!("matugen json: {e}"))?;
-    let (mode, colors) = parse_matugen_palette(&json_data, resolved_mode);
+    let saved_style = load_theme_state()
+        .map(|s| resolve_style_name(&s.style))
+        .unwrap_or_else(|| "auto".to_string());
+    let spec = style_spec(&saved_style).unwrap_or_else(default_style);
+    let (mode, colors) = compute_wallpaper_palette(img_path, resolved_mode, spec, None)?;
     Ok(serde_json::json!({ "mode": mode, "colors": colors }))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StyleSample {
+    pub name: String,
+    pub primary: String,
+    pub secondary: String,
+    pub tertiary: String,
+    pub surface_container: String,
+}
+
+pub fn style_samples() -> Result<Vec<StyleSample>, String> {
+    let current = load_theme_state();
+    let mode = current
+        .as_ref()
+        .map(|s| s.mode.clone())
+        .filter(|m| m == "dark" || m == "light")
+        .unwrap_or_else(|| {
+            if read_color_scheme() == "light" {
+                "light".to_string()
+            } else {
+                "dark".to_string()
+            }
+        });
+    let wall_path = current
+        .as_ref()
+        .and_then(|s| s.wallpaper_path.as_deref())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(crate::wallpaper::load_active_wallpaper)
+        .ok_or_else(|| "No hay un fondo actual para calcular los estilos".to_string())?;
+
+    let mut samples = Vec::with_capacity(STYLE_TABLE.len());
+    for spec in STYLE_TABLE {
+        let (_resolved_mode, colors) = compute_wallpaper_palette(&wall_path, &mode, spec, None)?;
+        let color = |key: &str| colors.get(key).cloned().unwrap_or_default();
+        samples.push(StyleSample {
+            name: spec.name.to_string(),
+            primary: color("primary"),
+            secondary: color("secondary"),
+            tertiary: color("tertiary"),
+            surface_container: color("surface_container"),
+        });
+    }
+    Ok(samples)
+}
+
+pub fn set_theme_style(name: &str) -> Result<ThemeState, String> {
+    let clean = name.trim().to_lowercase();
+    let spec = style_spec(&clean).ok_or_else(|| {
+        let names: Vec<&str> = STYLE_TABLE.iter().map(|s| s.name).collect();
+        format!(
+            "Estilo desconocido '{}'. Estilos disponibles: {}",
+            name,
+            names.join(", ")
+        )
+    })?;
+    let _lock = acquire_theme_lock();
+    let current = load_theme_state();
+    let wall_path = current
+        .as_ref()
+        .and_then(|s| s.wallpaper_path.as_deref())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(crate::wallpaper::load_active_wallpaper)
+        .ok_or_else(|| "No hay un fondo actual para aplicar el estilo".to_string())?;
+    apply_theme_from_wallpaper_inner(&wall_path, "smart", None, Some(spec.name))
 }
 
 pub fn set_theme_mode(mode: &str) -> Result<ThemeState, String> {
@@ -1489,6 +1717,7 @@ pub fn set_theme_mode(mode: &str) -> Result<ThemeState, String> {
             mode: if clean == "light" { "light".into() } else { "dark".into() },
             mode_override: clean.clone(),
             preset: "auto".into(),
+            style: "auto".into(),
             wallpaper_path: None,
             timestamp: "".into(),
             colors: HashMap::new(),
@@ -1500,7 +1729,7 @@ pub fn set_theme_mode(mode: &str) -> Result<ThemeState, String> {
     } else if let Some(wp) = &state.wallpaper_path {
         let p = PathBuf::from(wp);
         if p.is_file() {
-            apply_theme_from_wallpaper_inner(&p, &clean, None)?
+            apply_theme_from_wallpaper_inner(&p, &clean, None, None)?
         } else {
             apply_preset_with_mode(if clean == "light" { "light" } else { "dark" }, Some(&clean))?
         }
@@ -1566,6 +1795,20 @@ mod tests {
         let compliant_fg = "#f0dfd6";
         let result = ensure_wcag_contrast(compliant_fg, bg, 4.5, true);
         assert_eq!(result, compliant_fg);
+    }
+
+    #[test]
+    fn test_ensure_wcag_contrast_falls_back_to_opposite_direction() {
+        // White can only reach ~3.4:1 against this accent; it must darken instead.
+        let bg = "#667aff";
+        let adjusted = ensure_wcag_contrast("#f7f9ff", bg, 4.5, true);
+        let ratio = contrast_ratio(&adjusted, bg);
+        assert!(
+            ratio >= 4.5,
+            "Adjusted contrast must reach 4.5:1 when lightening cannot, got {} ({})",
+            ratio,
+            adjusted
+        );
     }
 
     #[test]

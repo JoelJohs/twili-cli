@@ -657,6 +657,18 @@ pub fn should_pause_mpvpaper() -> bool {
     active_workspace_window_count() > 0 || crate::gamer::is_gamer_mode_active()
 }
 
+pub fn find_catalog_entry(path: &Path) -> Option<WallpaperEntry> {
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let content = fs::read_to_string(get_catalog_file()).ok()?;
+    let entries: Vec<WallpaperEntry> = serde_json::from_str(&content).ok()?;
+    let canon_str = canonical.to_string_lossy();
+    let stem = canonical.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    entries.into_iter().find(|e| {
+        let e_stem = Path::new(&e.path).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        e.path == canon_str || (!stem.is_empty() && stem == e_stem)
+    })
+}
+
 pub fn set_wallpaper(
     target_path: &Path,
     mode_arg: &str,
@@ -670,21 +682,7 @@ pub fn set_wallpaper(
         .ok_or_else(|| format!("Formato no soportado para wallpaper: {}", canonical.display()))?;
 
     // Look up entry in catalog for suggested properties
-    let catalog_path = get_catalog_file();
-    let mut matching_entry: Option<WallpaperEntry> = None;
-    if let Ok(content) = fs::read_to_string(&catalog_path) {
-        if let Ok(entries) = serde_json::from_str::<Vec<WallpaperEntry>>(&content) {
-            let canon_str = canonical.to_string_lossy();
-            let stem = canonical.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            for e in entries {
-                let e_stem = Path::new(&e.path).file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                if e.path == canon_str || (!stem.is_empty() && stem == e_stem) {
-                    matching_entry = Some(e);
-                    break;
-                }
-            }
-        }
-    }
+    let matching_entry = find_catalog_entry(&canonical);
 
     let resolved_mode = if mode_arg == "auto" {
         matching_entry

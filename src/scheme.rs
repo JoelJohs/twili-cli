@@ -184,6 +184,7 @@ mod tests {
             mode: "dark".into(),
             mode_override: "auto".into(),
             preset: "catppuccin-mocha".into(),
+            style: "auto".into(),
             wallpaper_path: None,
             timestamp: "2026-11-17T00:00:00Z".into(),
             colors,

@@ -227,6 +227,15 @@ enum ThemeCommands {
     Preset {
         name: String,
     },
+    /// Apply a wallpaper-derived color style
+    Style {
+        name: String,
+    },
+    /// Preview all color styles with the current wallpaper
+    Styles {
+        #[arg(long)]
+        json: bool,
+    },
     /// Derive and apply theme from wallpaper image/video
     Apply {
         #[arg(short, long)]
@@ -1736,6 +1745,44 @@ fn main() {
             },
             ThemeCommands::Preset { name } => match theme::apply_preset(&name) {
                 Ok(state) => println!("\x1b[32m✔\x1b[0m Preset aplicado: {} (Modo: {})", state.preset, state.mode),
+                Err(e) => {
+                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                    std::process::exit(1);
+                }
+            },
+            ThemeCommands::Style { name } => match theme::set_theme_style(&name) {
+                Ok(state) => println!(
+                    "\x1b[32m✔\x1b[0m Estilo aplicado: {} (Modo: {}, Preset: {})",
+                    state.style, state.mode, state.preset
+                ),
+                Err(e) => {
+                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                    std::process::exit(1);
+                }
+            },
+            ThemeCommands::Styles { json } => match theme::style_samples() {
+                Ok(samples) => {
+                    if json {
+                        match serde_json::to_string_pretty(&samples) {
+                            Ok(out) => println!("{}", out),
+                            Err(e) => {
+                                eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                                std::process::exit(1);
+                            }
+                        }
+                    } else {
+                        for sample in samples {
+                            println!(
+                                "{:<10} primary {} secondary {} tertiary {} surface_container {}",
+                                sample.name,
+                                sample.primary,
+                                sample.secondary,
+                                sample.tertiary,
+                                sample.surface_container
+                            );
+                        }
+                    }
+                }
                 Err(e) => {
                     eprintln!("\x1b[31mError:\x1b[0m {}", e);
                     std::process::exit(1);

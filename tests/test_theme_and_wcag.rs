@@ -237,7 +237,9 @@ fn setup_isolated_theme_env(
     let config = tmp.join("config");
     let state = tmp.join("state");
     let cache = tmp.join("cache");
+    let runtime = tmp.join("runtime");
     fs::create_dir_all(&home).expect("create home");
+    fs::create_dir_all(&runtime).expect("create runtime");
     fs::create_dir_all(state.join("twili/repos/twili-cli")).expect("create state repos");
     let templates = Path::new("templates").canonicalize().expect("templates dir");
     std::os::unix::fs::symlink(&templates, state.join("twili/repos/twili-cli/templates"))
@@ -246,6 +248,7 @@ fn setup_isolated_theme_env(
     std::env::set_var("XDG_CONFIG_HOME", &config);
     std::env::set_var("XDG_STATE_HOME", &state);
     std::env::set_var("XDG_CACHE_HOME", &cache);
+    std::env::set_var("XDG_RUNTIME_DIR", &runtime);
     (config, state, cache)
 }
 
@@ -356,6 +359,7 @@ fn test_render_all_templates_keeps_desktop_and_sddm_lock_wallpapers_distinct() {
         mode: "dark".into(),
         mode_override: "dark".into(),
         preset: "auto".into(),
+        style: "auto".into(),
         wallpaper_path: Some(red_src.to_string_lossy().to_string()),
         timestamp: "2026-01-01T00:00:00Z".into(),
         colors: sample_theme_colors(),
@@ -405,6 +409,7 @@ fn test_render_all_templates_reuses_desktop_lock_wallpaper_when_sddm_source_matc
         mode: "dark".into(),
         mode_override: "dark".into(),
         preset: "auto".into(),
+        style: "auto".into(),
         wallpaper_path: Some(red_src.to_string_lossy().to_string()),
         timestamp: "2026-01-01T00:00:00Z".into(),
         colors: sample_theme_colors(),
@@ -421,4 +426,232 @@ fn test_render_all_templates_reuses_desktop_lock_wallpaper_when_sddm_source_matc
     assert!(sddm_conf.contains("lock_wallpaper.png"));
     assert!(sddm_conf.contains("lock_wallpaper_blurred.png"));
     assert!(!sddm_conf.contains("sddm_wallpaper"));
+}
+
+
+#[test]
+fn test_theme_state_without_style_loads_as_auto() {
+    let raw = r#"{
+        "version": 1,
+        "mode": "dark",
+        "mode_override": "dark",
+        "preset": "auto",
+        "wallpaper_path": null,
+        "timestamp": "2026-12-24T00:00:00Z",
+        "colors": {}
+    }"#;
+    let state: twili::theme::ThemeState = serde_json::from_str(raw).expect("legacy current.json loads");
+    assert_eq!(state.style, "auto");
+}
+
+fn save_solid_png(path: &Path, rgb: [u8; 3]) {
+    image::RgbaImage::from_pixel(128, 128, image::Rgba([rgb[0], rgb[1], rgb[2], 255]))
+        .save(path)
+        .expect("save solid png");
+}
+
+fn hex_is_gray(hex: &str) -> bool {
+    let (r, g, b) = twili::theme::hex_to_rgb(hex);
+    (r - g).abs() < 1e-4 && (g - b).abs() < 1e-4
+}
+
+fn write_fake_system_bins(dir: &Path) {
+    fs::create_dir_all(dir).expect("create fake bin dir");
+    for name in ["hyprctl", "gsettings", "pkill", "kitty", "fish", "notify-send"] {
+        let p = dir.join(name);
+        fs::write(&p, "#!/bin/sh\nexit 0\n").expect("write fake bin");
+        fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("chmod fake bin");
+    }
+}
+
+#[test]
+fn test_theme_styles_palettes_constraints_dark_and_light() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache = tmp.path().join("cache");
+    let state = tmp.path().join("state");
+    let home = tmp.path().join("home");
+    let runtime = tmp.path().join("runtime");
+    for d in [&cache, &state, &home, &runtime] {
+        fs::create_dir_all(d).expect("create isolated dir");
+    }
+    std::env::set_var("XDG_CACHE_HOME", &cache);
+    std::env::set_var("XDG_STATE_HOME", &state);
+    std::env::set_var("HOME", &home);
+    std::env::set_var("XDG_RUNTIME_DIR", &runtime);
+
+    let blue_wall = tmp.path().join("blue.png");
+    let yellow_wall = tmp.path().join("yellow.png");
+    save_solid_png(&blue_wall, [40, 120, 200]);
+    save_solid_png(&yellow_wall, [240, 210, 30]);
+    let walls = [&blue_wall, &yellow_wall];
+
+    for mode in ["dark", "light"] {
+        for wall in walls {
+            let mut trio: Vec<(String, String)> = Vec::new();
+            for style_name in ["auto", "pastel", "vivid", "solid", "expressive", "neutral", "mono"] {
+                let spec = twili::theme::style_spec(style_name).expect("style exists");
+                let (_resolved, colors) = twili::theme::compute_wallpaper_palette(wall, mode, spec, None)
+                    .expect("compute palette");
+                let cr = contrast_ratio(
+                    colors.get("on_primary").expect("on_primary"),
+                    colors.get("primary").expect("primary"),
+                );
+                assert!(
+                    cr >= 4.5,
+                    "{} in {} mode with {}: on_primary contrast {:.2} < 4.5",
+                    style_name,
+                    mode,
+                    wall.file_name().unwrap().to_string_lossy(),
+                    cr
+                );
+                if style_name == "mono" {
+                    for key in ["primary", "secondary", "tertiary", "surface_container"] {
+                        let hex = colors.get(key).expect("mono token");
+                        assert!(
+                            hex_is_gray(hex),
+                            "mono {} in {} mode must be pure gray, got {}",
+                            key,
+                            mode,
+                            hex
+                        );
+                    }
+                }
+                if matches!(style_name, "pastel" | "vivid" | "solid") {
+                    trio.push((style_name.to_string(), colors["primary"].clone()));
+                }
+            }
+            assert_eq!(trio.len(), 3);
+            assert_ne!(trio[0].1, trio[1].1, "pastel and vivid accents must differ in {} mode", mode);
+            assert_ne!(trio[0].1, trio[2].1, "pastel and solid accents must differ in {} mode", mode);
+            assert_ne!(trio[1].1, trio[2].1, "vivid and solid accents must differ in {} mode", mode);
+        }
+    }
+}
+
+#[test]
+fn test_theme_style_persists_and_wins_over_scheme_across_mode_and_wallpaper() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (_config_home, _state_home, _cache_home) = setup_isolated_theme_env(tmp.path());
+    let bin = tmp.path().join("bin");
+    write_fake_system_bins(&bin);
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), old_path));
+
+    let img1 = tmp.path().join("red.png");
+    let img2 = tmp.path().join("blue.png");
+    save_solid_png(&img1, [220, 40, 40]);
+    save_solid_png(&img2, [40, 70, 220]);
+
+    let initial = twili::theme::apply_theme_from_wallpaper(&img1, "dark", None).expect("apply initial");
+    assert_eq!(initial.style, "auto");
+
+    let styled = twili::theme::set_theme_style("vivid").expect("set style vivid");
+    assert_eq!(styled.style, "vivid");
+    assert_eq!(styled.preset, "auto");
+    assert_eq!(styled.mode, "dark");
+
+    let after_wall = twili::theme::apply_theme_from_wallpaper(&img2, "dark", Some("scheme-neutral"))
+        .expect("apply new wallpaper ignoring scheme");
+    assert_eq!(after_wall.style, "vivid");
+    assert_eq!(
+        after_wall.wallpaper_path.as_deref(),
+        Some(img2.to_string_lossy().as_ref())
+    );
+
+    let vivid_spec = twili::theme::style_spec("vivid").expect("vivid spec");
+    let auto_spec = twili::theme::style_spec("auto").expect("auto spec");
+    let expected_vivid = twili::theme::compute_wallpaper_palette(&img2, "dark", vivid_spec, None)
+        .expect("vivid palette")
+        .1;
+    let expected_auto_neutral =
+        twili::theme::compute_wallpaper_palette(&img2, "dark", auto_spec, Some("scheme-neutral"))
+            .expect("auto neutral palette")
+            .1;
+    assert_eq!(after_wall.colors["primary"], expected_vivid["primary"]);
+    assert_ne!(after_wall.colors["primary"], expected_auto_neutral["primary"]);
+
+    let after_mode = twili::theme::set_theme_mode("light").expect("switch mode light");
+    assert_eq!(after_mode.style, "vivid");
+    assert_eq!(after_mode.mode, "light");
+    let expected_light = twili::theme::compute_wallpaper_palette(&img2, "light", vivid_spec, None)
+        .expect("vivid light palette")
+        .1;
+    assert_eq!(after_mode.colors["primary"], expected_light["primary"]);
+
+    let reloaded = twili::theme::load_theme_state().expect("load persisted state");
+    assert_eq!(reloaded.style, "vivid");
+    assert_eq!(reloaded.preset, "auto");
+
+    std::env::set_var("PATH", old_path);
+}
+
+#[test]
+fn test_cli_theme_styles_json_and_style_command() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (_config_home, state_home, _cache_home) = setup_isolated_theme_env(tmp.path());
+    let bin = tmp.path().join("bin");
+    write_fake_system_bins(&bin);
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), old_path));
+
+    let img = tmp.path().join("wall.png");
+    save_solid_png(&img, [40, 120, 200]);
+    twili::theme::apply_theme_from_wallpaper(&img, "dark", None).expect("seed state");
+
+    let state_file = state_home.join("twili/theme/current.json");
+    let before = fs::read_to_string(&state_file).expect("read current.json before styles");
+
+    let out = assert_cmd::Command::cargo_bin("twili")
+        .expect("twili bin")
+        .args(["theme", "styles", "--json"])
+        .output()
+        .expect("run theme styles");
+    assert!(
+        out.status.success(),
+        "theme styles --json failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).expect("styles json");
+    let arr = parsed.as_array().expect("styles must be a JSON array");
+    assert_eq!(arr.len(), 7);
+    let names: Vec<&str> = arr.iter().filter_map(|v| v["name"].as_str()).collect();
+    for expected in ["auto", "pastel", "vivid", "solid", "expressive", "neutral", "mono"] {
+        assert!(names.contains(&expected), "missing style {}", expected);
+    }
+    for item in arr {
+        for key in ["name", "primary", "secondary", "tertiary", "surface_container"] {
+            assert!(
+                item.get(key).and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()),
+                "style sample missing {}: {}",
+                key,
+                item
+            );
+        }
+    }
+    let after = fs::read_to_string(&state_file).expect("read current.json after styles");
+    assert_eq!(before, after, "theme styles --json must not apply or modify current.json");
+
+    twili::theme::apply_preset("mocha").expect("apply preset mocha");
+    assert_eq!(
+        twili::theme::load_theme_state().expect("state after preset").preset,
+        "mocha"
+    );
+
+    assert_cmd::Command::cargo_bin("twili")
+        .expect("twili bin")
+        .args(["theme", "style", "mono"])
+        .assert()
+        .success();
+
+    let stored = twili::theme::load_theme_state().expect("state after theme style");
+    assert_eq!(stored.style, "mono");
+    assert_eq!(stored.preset, "auto");
+    let mono_primary = stored.colors.get("primary").expect("mono primary");
+    assert!(hex_is_gray(mono_primary), "mono primary must be gray, got {}", mono_primary);
+
+    std::env::set_var("PATH", old_path);
 }
