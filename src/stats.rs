@@ -284,21 +284,42 @@ fn read_power_profile() -> String {
     "balanced".into()
 }
 
+fn mount_device(mounts_content: &str, mount: &str) -> Option<String> {
+    mounts_content.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let source = fields.next()?;
+        let target = fields.next()?;
+        (target == mount).then(|| source.to_string())
+    })
+}
+
+fn group_disks_by_device(entries: Vec<(String, DiskStats)>) -> Vec<DiskStats> {
+    let mut grouped: Vec<(String, DiskStats)> = Vec::new();
+    for (device, disk) in entries {
+        if let Some((_, existing)) = grouped.iter_mut().find(|(d, _)| *d == device) {
+            existing.mount.push_str(" · ");
+            existing.mount.push_str(&disk.mount);
+        } else {
+            grouped.push((device, disk));
+        }
+    }
+    grouped.into_iter().map(|(_, disk)| disk).collect()
+}
+
 fn read_disks() -> Vec<DiskStats> {
     let mounts = ["/", "/home", "/boot"];
-    let mut disks = Vec::new();
-    let mut seen_fsids: Vec<[i32; 2]> = Vec::new();
+    let mounts_content = fs::read_to_string("/proc/mounts").unwrap_or_default();
+    let mut entries = Vec::new();
 
     for &mount in &mounts {
         unsafe {
             let mut stat: libc::statvfs = std::mem::zeroed();
             let c_mount = std::ffi::CString::new(mount).unwrap();
             if libc::statvfs(c_mount.as_ptr(), &mut stat) == 0 {
-                let fsid = [stat.f_fsid as i32, (stat.f_fsid >> 32) as i32];
-                if seen_fsids.contains(&fsid) {
-                    continue;
-                }
-                seen_fsids.push(fsid);
+                let device = mount_device(&mounts_content, mount).unwrap_or_else(|| {
+                    let fsid = [stat.f_fsid as i32, (stat.f_fsid >> 32) as i32];
+                    format!("fsid:{}:{}", fsid[0], fsid[1])
+                });
                 let total_bytes = stat.f_blocks as u64 * stat.f_frsize as u64;
                 let free_bytes = stat.f_bfree as u64 * stat.f_frsize as u64;
                 let used_bytes = total_bytes.saturating_sub(free_bytes);
@@ -317,16 +338,19 @@ fn read_disks() -> Vec<DiskStats> {
                     }
                 };
 
-                disks.push(DiskStats {
-                    mount: mount.to_string(),
-                    used: format_size(used_bytes),
-                    total: format_size(total_bytes),
-                    pct,
-                });
+                entries.push((
+                    device,
+                    DiskStats {
+                        mount: mount.to_string(),
+                        used: format_size(used_bytes),
+                        total: format_size(total_bytes),
+                        pct,
+                    },
+                ));
             }
         }
     }
-    disks
+    group_disks_by_device(entries)
 }
 
 pub fn collect_stats() -> HardwareStats {
@@ -441,5 +465,38 @@ wlp1s0: 333 1 0 0 0 0 0 0 444 2 0 0 0 0 0 0
 2: 1200Mhz 
 ";
         assert_eq!(parse_dpm_sclk(sample), Some(400));
+    }
+
+    #[test]
+    fn test_group_disks_by_device() {
+        let mounts = "\
+/dev/sda2 / btrfs rw,noatime 0 0
+/dev/sda2 /home btrfs rw,noatime 0 0
+/dev/sda1 /boot vfat rw,relatime 0 0
+";
+        let disk = |mount: &str| DiskStats {
+            mount: mount.to_string(),
+            used: "50G".into(),
+            total: "100G".into(),
+            pct: 50,
+        };
+
+        let same = group_disks_by_device(vec![
+            (mount_device(mounts, "/").unwrap(), disk("/")),
+            (mount_device(mounts, "/home").unwrap(), disk("/home")),
+        ]);
+        assert_eq!(same.len(), 1);
+        assert_eq!(same[0].mount, "/ · /home");
+        assert_eq!(same[0].used, "50G");
+        assert_eq!(same[0].total, "100G");
+        assert_eq!(same[0].pct, 50);
+
+        let distinct = group_disks_by_device(vec![
+            (mount_device(mounts, "/").unwrap(), disk("/")),
+            (mount_device(mounts, "/boot").unwrap(), disk("/boot")),
+        ]);
+        assert_eq!(distinct.len(), 2);
+        assert_eq!(distinct[0].mount, "/");
+        assert_eq!(distinct[1].mount, "/boot");
     }
 }
