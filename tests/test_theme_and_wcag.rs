@@ -655,3 +655,65 @@ fn test_cli_theme_styles_json_and_style_command() {
 
     std::env::set_var("PATH", old_path);
 }
+
+#[test]
+fn test_theme_mode_auto_uses_catalog_suggested_mode() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (_config_home, _state_home, cache_home) = setup_isolated_theme_env(tmp.path());
+    let bin = tmp.path().join("bin");
+    write_fake_system_bins(&bin);
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), old_path));
+
+    let light_wall = tmp.path().join("suggested_light.png");
+    let unknown_wall = tmp.path().join("no_catalog.png");
+    save_solid_png(&light_wall, [230, 220, 190]);
+    save_solid_png(&unknown_wall, [40, 120, 200]);
+    let canonical = light_wall.canonicalize().expect("canonicalize wallpaper");
+    let catalog = serde_json::json!([{
+        "id": "suggested-light",
+        "path": canonical.to_string_lossy(),
+        "thumb": "",
+        "name": "Suggested Light",
+        "type": "image",
+        "suggestedScheme": "scheme-tonal-spot",
+        "suggestedMode": "light",
+        "dominantColor": "#e6dcc2"
+    }]);
+    fs::create_dir_all(cache_home.join("twili")).expect("create cache twili");
+    fs::write(
+        cache_home.join("twili/wallpapers.json"),
+        serde_json::to_string(&catalog).expect("serialize catalog"),
+    )
+    .expect("write catalog");
+
+    let dark = twili::theme::apply_theme_from_wallpaper(&light_wall, "dark", None).expect("apply dark");
+    assert_eq!(dark.mode, "dark");
+    assert_eq!(dark.mode_override, "dark");
+
+    let auto = twili::theme::set_theme_mode("auto").expect("set auto");
+    assert_eq!(auto.mode, "light");
+    assert_eq!(auto.mode_override, "auto");
+    assert_eq!(twili::theme::load_theme_state().expect("reload state").mode, "light");
+
+    let fixed = twili::theme::set_theme_mode("dark").expect("set fixed dark");
+    assert_eq!(fixed.mode, "dark");
+    let still_dark =
+        twili::theme::apply_theme_from_wallpaper(&light_wall, "smart", None).expect("smart keeps fixed dark");
+    assert_eq!(still_dark.mode, "dark");
+    assert_eq!(still_dark.mode_override, "dark");
+
+    let auto_again = twili::theme::set_theme_mode("auto").expect("set auto again");
+    assert_eq!(auto_again.mode, "light");
+    let vivid = twili::theme::set_theme_style("vivid").expect("set vivid while auto");
+    assert_eq!(vivid.mode, "light");
+    assert_eq!(vivid.mode_override, "auto");
+
+    twili::theme::apply_theme_from_wallpaper(&unknown_wall, "dark", None).expect("apply unknown dark");
+    let fallback = twili::theme::set_theme_mode("auto").expect("auto without catalog entry");
+    assert_eq!(fallback.mode, "dark");
+    assert_eq!(fallback.mode_override, "auto");
+
+    std::env::set_var("PATH", old_path);
+}

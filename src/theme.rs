@@ -1412,6 +1412,16 @@ pub fn compute_wallpaper_palette(
     Ok(parse_matugen_palette_with_style(&json_data, resolved_mode, style))
 }
 
+fn auto_mode_for_wallpaper(wall_path: &Path) -> &'static str {
+    if crate::wallpaper::find_catalog_entry(wall_path)
+        .is_some_and(|e| e.suggested_mode == "light")
+    {
+        "light"
+    } else {
+        "dark"
+    }
+}
+
 pub fn apply_theme_from_wallpaper(
     wall_path: &Path,
     mode_arg: &str,
@@ -1440,24 +1450,35 @@ fn apply_theme_from_wallpaper_inner(
     let style_name = style.name.to_string();
 
     let saved_scheme = read_color_scheme();
-    let mode_override = current_state
+    let stored_mode_override = current_state
         .as_ref()
         .map(|s| s.mode_override.clone())
-        .filter(|m| m == "dark" || m == "light")
-        .unwrap_or_else(|| saved_scheme.clone());
+        .filter(|m| m == "dark" || m == "light" || m == "auto")
+        .unwrap_or(saved_scheme);
 
     let req_mode = if mode_arg == "dark" || mode_arg == "light" {
         mode_arg
-    } else if mode_override == "dark" || mode_override == "light" {
-        mode_override.as_str()
+    } else if mode_arg == "auto" || (mode_arg == "smart" && stored_mode_override == "auto") {
+        auto_mode_for_wallpaper(wall_path)
+    } else if stored_mode_override == "dark" || stored_mode_override == "light" {
+        stored_mode_override.as_str()
     } else {
         "dark"
     };
 
-    // Inhibit redundant background apply only when wallpaper, effective mode and style match
+    let requested_mode_override = if mode_arg == "dark" || mode_arg == "light" || mode_arg == "auto" {
+        mode_arg.to_string()
+    } else {
+        stored_mode_override.clone()
+    };
+
+    // Inhibit redundant background apply only when wallpaper, effective mode, override and style match
     if style_override.is_none() && (mode_arg == "smart" || mode_arg == "auto") && scheme_type.is_none() {
         if let Some(ref state) = current_state {
-            if state.preset == "auto" && state.style == style_name {
+            if state.preset == "auto"
+                && state.style == style_name
+                && state.mode_override == requested_mode_override
+            {
                 if let Some(ref wp) = state.wallpaper_path {
                     if Path::new(wp) == wall_path && state.mode == req_mode {
                         eprintln!("Inhibiendo llamada redundante de post-procesado para '{}'", wall_path.display());
@@ -1471,12 +1492,10 @@ fn apply_theme_from_wallpaper_inner(
     let (resolved_mode, colors) = compute_wallpaper_palette(wall_path, req_mode, style, scheme_type)?;
     let now_str = iso8601_now();
 
-    let new_mode_override = if mode_arg == "dark" || mode_arg == "light" {
+    if mode_arg == "dark" || mode_arg == "light" || mode_arg == "auto" {
         let _ = save_color_scheme(mode_arg);
-        mode_arg.to_string()
-    } else {
-        mode_override
-    };
+    }
+    let new_mode_override = requested_mode_override;
 
     let new_state = ThemeState {
         version: 1,
@@ -1724,17 +1743,28 @@ pub fn set_theme_mode(mode: &str) -> Result<ThemeState, String> {
         },
     };
 
+    let effective_mode = if clean == "auto" {
+        state
+            .wallpaper_path
+            .as_deref()
+            .map(Path::new)
+            .map(auto_mode_for_wallpaper)
+            .unwrap_or("dark")
+    } else {
+        clean.as_str()
+    };
+
     let mut result = if state.preset != "auto" {
-        apply_preset_with_mode(&state.preset, Some(&clean))?
+        apply_preset_with_mode(&state.preset, Some(effective_mode))?
     } else if let Some(wp) = &state.wallpaper_path {
         let p = PathBuf::from(wp);
         if p.is_file() {
             apply_theme_from_wallpaper_inner(&p, &clean, None, None)?
         } else {
-            apply_preset_with_mode(if clean == "light" { "light" } else { "dark" }, Some(&clean))?
+            apply_preset_with_mode(effective_mode, Some(&clean))?
         }
     } else {
-        apply_preset_with_mode(if clean == "light" { "light" } else { "dark" }, Some(&clean))?
+        apply_preset_with_mode(effective_mode, Some(&clean))?
     };
 
     result.mode_override = clean.clone();
