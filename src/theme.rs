@@ -77,6 +77,16 @@ const STYLE_TABLE: &[StyleSpec] = &[
         surface_s_max_light: 0.12,
     },
     StyleSpec {
+        name: "natural",
+        matugen_type: Some("scheme-content"),
+        s_dark: (0.0, 1.0),
+        s_light: (0.0, 1.0),
+        l_dark: (0.68, 0.84),
+        l_light: (0.32, 0.46),
+        surface_s_max_dark: 0.18,
+        surface_s_max_light: 0.18,
+    },
+    StyleSpec {
         name: "expressive",
         matugen_type: Some("scheme-expressive"),
         s_dark: (0.45, 0.80),
@@ -85,6 +95,26 @@ const STYLE_TABLE: &[StyleSpec] = &[
         l_light: (0.32, 0.46),
         surface_s_max_dark: 0.25,
         surface_s_max_light: 0.25,
+    },
+    StyleSpec {
+        name: "fruit",
+        matugen_type: Some("scheme-fruit-salad"),
+        s_dark: (0.45, 0.85),
+        s_light: (0.45, 0.85),
+        l_dark: (0.68, 0.80),
+        l_light: (0.32, 0.46),
+        surface_s_max_dark: 0.25,
+        surface_s_max_light: 0.25,
+    },
+    StyleSpec {
+        name: "rainbow",
+        matugen_type: Some("scheme-rainbow"),
+        s_dark: (0.55, 0.90),
+        s_light: (0.55, 0.90),
+        l_dark: (0.66, 0.78),
+        l_light: (0.32, 0.46),
+        surface_s_max_dark: 0.0,
+        surface_s_max_light: 0.0,
     },
     StyleSpec {
         name: "neutral",
@@ -832,6 +862,23 @@ pub fn resolve_lock_wallpaper(wall_path: &Path, out_filename: &str) -> String {
         if let Some(p) = png_path.parent() {
             let _ = fs::create_dir_all(p);
         }
+        let stamp_path = png_path.with_extension("src");
+        let expected_stamp = fs::metadata(wall_path).ok().map(|m| {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| format!("{}:{}", d.as_secs(), d.subsec_nanos()))
+                .unwrap_or_default();
+            format!("{}\n{}\n{}", wall_path.display(), mtime, m.len())
+        });
+        if let Some(ref stamp) = expected_stamp {
+            if png_path.is_file()
+                && fs::read_to_string(&stamp_path).ok().as_deref() == Some(stamp.as_str())
+            {
+                return png_path.to_string_lossy().into_owned();
+            }
+        }
         let mut args = vec!["-y"];
         if matches!(ext.as_str(), "mp4" | "webm" | "mkv") {
             args.extend(["-ss", "00:00:01"]);
@@ -840,6 +887,9 @@ pub fn resolve_lock_wallpaper(wall_path: &Path, out_filename: &str) -> String {
         let out_str = png_path.to_string_lossy();
         args.extend(["-i", in_str.as_ref(), "-frames:v", "1", "-update", "1", out_str.as_ref()]);
         if Command::new("ffmpeg").args(&args).output().is_ok_and(|o| o.status.success()) && png_path.is_file() {
+            if let Some(ref stamp) = expected_stamp {
+                let _ = fs::write(&stamp_path, stamp);
+            }
             return out_str.into_owned();
         }
         return "screenshot".to_string();

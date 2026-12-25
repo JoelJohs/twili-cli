@@ -457,7 +457,7 @@ fn hex_is_gray(hex: &str) -> bool {
 
 fn write_fake_system_bins(dir: &Path) {
     fs::create_dir_all(dir).expect("create fake bin dir");
-    for name in ["hyprctl", "gsettings", "pkill", "kitty", "fish", "notify-send"] {
+    for name in ["hyprctl", "gsettings", "pkill", "kitty", "fish", "notify-send", "mpvpaper", "quickshell"] {
         let p = dir.join(name);
         fs::write(&p, "#!/bin/sh\nexit 0\n").expect("write fake bin");
         fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755))
@@ -490,7 +490,7 @@ fn test_theme_styles_palettes_constraints_dark_and_light() {
     for mode in ["dark", "light"] {
         for wall in walls {
             let mut trio: Vec<(String, String)> = Vec::new();
-            for style_name in ["auto", "pastel", "vivid", "solid", "expressive", "neutral", "mono"] {
+            for style_name in ["auto", "pastel", "vivid", "solid", "natural", "expressive", "fruit", "rainbow", "neutral", "mono"] {
                 let spec = twili::theme::style_spec(style_name).expect("style exists");
                 let (_resolved, colors) = twili::theme::compute_wallpaper_palette(wall, mode, spec, None)
                     .expect("compute palette");
@@ -617,9 +617,9 @@ fn test_cli_theme_styles_json_and_style_command() {
     );
     let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).expect("styles json");
     let arr = parsed.as_array().expect("styles must be a JSON array");
-    assert_eq!(arr.len(), 7);
+    assert_eq!(arr.len(), 10);
     let names: Vec<&str> = arr.iter().filter_map(|v| v["name"].as_str()).collect();
-    for expected in ["auto", "pastel", "vivid", "solid", "expressive", "neutral", "mono"] {
+    for expected in ["auto", "pastel", "vivid", "solid", "natural", "expressive", "fruit", "rainbow", "neutral", "mono"] {
         assert!(names.contains(&expected), "missing style {}", expected);
     }
     for item in arr {
@@ -714,6 +714,104 @@ fn test_theme_mode_auto_uses_catalog_suggested_mode() {
     let fallback = twili::theme::set_theme_mode("auto").expect("auto without catalog entry");
     assert_eq!(fallback.mode, "dark");
     assert_eq!(fallback.mode_override, "auto");
+
+    let dark_again = twili::theme::set_theme_mode("dark").expect("restore fixed dark");
+    assert_eq!(dark_again.mode_override, "dark");
+    twili::wallpaper::set_wallpaper(&light_wall, "auto", None).expect("wallpaper set auto");
+    let set_auto = twili::theme::load_theme_state().expect("state after wallpaper set auto");
+    assert_eq!(set_auto.mode, "light");
+    assert_eq!(set_auto.mode_override, "auto");
+
+    std::env::set_var("PATH", old_path);
+}
+
+#[test]
+fn test_video_lock_wallpaper_reuses_frame_until_source_changes() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (_config_home, _state_home, cache_home) = setup_isolated_theme_env(tmp.path());
+
+    let video = tmp.path().join("wall.mp4");
+    fs::write(&video, b"video-one").expect("write fake video");
+    let frame = tmp.path().join("frame.png");
+    save_solid_png(&frame, [40, 120, 200]);
+
+    let bin = tmp.path().join("bin");
+    write_fake_system_bins(&bin);
+    let log = tmp.path().join("ffmpeg.log");
+    let fail_flag = tmp.path().join("ffmpeg.fail");
+    let ffmpeg = bin.join("ffmpeg");
+    fs::write(
+        &ffmpeg,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ -f '{}' ]; then exit 1; fi\nfor last; do :; done\ncp '{}' \"$last\"\nexit 0\n",
+            log.display(),
+            fail_flag.display(),
+            frame.display()
+        ),
+    )
+    .expect("write fake ffmpeg");
+    fs::set_permissions(&ffmpeg, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("chmod fake ffmpeg");
+
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), old_path));
+
+    let thumbs = cache_home.join("twili/thumbnails");
+    fs::create_dir_all(&thumbs).expect("create thumbs");
+    let id = twili::wallpaper::compute_file_id(&video);
+    save_solid_webp(&thumbs.join(format!("{id}.webp")), [40, 120, 200]);
+
+    twili::theme::apply_theme_from_wallpaper(&video, "dark", None).expect("seed video theme");
+    let cache_dir = cache_home.join("twili");
+    for name in [
+        "lock_wallpaper.png",
+        "lock_wallpaper.src",
+        "lock_wallpaper_blurred.png",
+        "lock_wallpaper_blurred.src",
+    ] {
+        let _ = fs::remove_file(cache_dir.join(name));
+    }
+    fs::write(&log, "").expect("clear ffmpeg log");
+
+    let count_calls = || {
+        fs::read_to_string(&log)
+            .map(|s| s.lines().count())
+            .unwrap_or(0)
+    };
+
+    twili::theme::set_theme_style("vivid").expect("first style on video");
+    assert_eq!(count_calls(), 1, "first style must extract the video frame once");
+    let png_path = cache_dir.join("lock_wallpaper.png");
+    let first_mtime = fs::metadata(&png_path)
+        .expect("lock png metadata")
+        .modified()
+        .expect("lock png mtime");
+
+    twili::theme::set_theme_style("pastel").expect("second style on same video");
+    assert_eq!(count_calls(), 1, "second style on same video must reuse extracted frame");
+    assert_eq!(
+        fs::metadata(&png_path).expect("lock png metadata after reuse").modified().expect("mtime"),
+        first_mtime,
+        "cached frame must not be rewritten"
+    );
+
+    fs::write(&video, b"video-two-longer").expect("change video source");
+    twili::theme::set_theme_style("solid").expect("style after changing video");
+    assert_eq!(count_calls(), 2, "changed video source must call ffmpeg again");
+
+    let stamp_path = cache_dir.join("lock_wallpaper.src");
+    let stamp_before = fs::read_to_string(&stamp_path).expect("read lock stamp");
+    fs::write(&video, b"video-three-even-longer").expect("change video source again");
+    fs::write(&fail_flag, "1").expect("enable ffmpeg failure");
+    let failed = twili::theme::resolve_lock_wallpaper(&video, "lock_wallpaper.png");
+    assert_eq!(failed, "screenshot", "failed ffmpeg must not return stale frame");
+    assert_eq!(count_calls(), 3, "changed source must retry ffmpeg");
+    assert_eq!(
+        fs::read_to_string(&stamp_path).expect("read lock stamp after failure"),
+        stamp_before,
+        "failed ffmpeg must not overwrite the source stamp"
+    );
 
     std::env::set_var("PATH", old_path);
 }

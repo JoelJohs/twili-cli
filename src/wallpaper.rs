@@ -719,7 +719,8 @@ pub fn set_wallpaper(
         }
     }
 
-    crate::theme::apply_theme_from_wallpaper(&canonical, resolved_mode, resolved_scheme)?;
+    let theme_mode = if mode_arg == "auto" { "auto" } else { resolved_mode };
+    crate::theme::apply_theme_from_wallpaper(&canonical, theme_mode, resolved_scheme)?;
 
     println!(
         "twili wallpaper set: '{}' aplicado (modo: {}, esquema: {})",
