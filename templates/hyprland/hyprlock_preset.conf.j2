@@ -165,10 +165,10 @@ shape {
     valign = bottom
 }
 
-{% if has_face %}
+{% if avatar_path %}
 image {
     monitor =
-    path = ~/.face
+    path = {{ avatar_path }}
     size = 48
     rounding = -1
     border_size = 2

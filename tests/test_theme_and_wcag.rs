@@ -1084,3 +1084,95 @@ fn test_theme_palettes_json_lists_24_variants_without_applying() {
 
     std::env::set_var("PATH", old_path);
 }
+
+fn render_lock_preset_with_avatar(
+    tmp: &Path,
+    avatar_path: Option<&str>,
+    face_in_home: bool,
+) -> (String, std::path::PathBuf) {
+    let (_config_home, state_home, _cache_home) = setup_isolated_theme_env(tmp);
+    let home = tmp.join("home");
+    if let Some(avatar) = avatar_path {
+        fs::create_dir_all(state_home.join("twili")).expect("create twili state");
+        fs::write(
+            state_home.join("twili/config.json"),
+            serde_json::json!({ "avatarPath": avatar }).to_string(),
+        )
+        .expect("write config.json");
+    }
+    if face_in_home {
+        fs::write(home.join(".face"), b"face").expect("write .face");
+    }
+    let state = twili::theme::ThemeState {
+        version: 1,
+        mode: "dark".into(),
+        mode_override: "dark".into(),
+        preset: "auto".into(),
+        style: "auto".into(),
+        wallpaper_path: None,
+        timestamp: "2026-01-01T00:00:00Z".into(),
+        colors: sample_theme_colors(),
+    };
+    twili::theme::render_all_templates(&state).expect("render_all_templates");
+    let rendered = fs::read_to_string(state_home.join("twili/hyprlock_preset.conf"))
+        .expect("read hyprlock_preset.conf");
+    (rendered, home)
+}
+
+#[test]
+fn test_hyprlock_preset_uses_configured_avatar_and_fallback_cases() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+
+    // 1. avatarPath válido (sin file://), existente y con extensión admitida.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let custom = tmp.path().join("retrato.webp");
+    fs::write(&custom, b"img").expect("write custom avatar");
+    let configured = format!("file://{}", custom.display());
+    let (rendered, _) = render_lock_preset_with_avatar(tmp.path(), Some(&configured), true);
+    assert!(
+        rendered.contains(&format!("path = {}", custom.display())),
+        "debe usar avatarPath sin file://:\n{}",
+        rendered
+    );
+    assert!(!rendered.contains("path = ~/.face"));
+
+    // 2. Sin avatarPath configurado: usa ~/.face si existe.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (rendered, _) = render_lock_preset_with_avatar(tmp.path(), None, true);
+    assert!(rendered.contains("path = ~/.face"), "debe usar ~/.face:\n{}", rendered);
+
+    // 3. Sin avatarPath y sin ~/.face: no se genera bloque image.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (rendered, _) = render_lock_preset_with_avatar(tmp.path(), None, false);
+    assert!(!rendered.contains("image {"), "no debe haber bloque image:\n{}", rendered);
+    assert!(!rendered.contains("path = "), "no debe haber ruta de imagen:\n{}", rendered);
+
+    // 4. Ruta inexistente: cae a ~/.face si existe.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let missing = tmp.path().join("no-existe.png");
+    let (rendered, _) = render_lock_preset_with_avatar(
+        tmp.path(),
+        Some(&missing.to_string_lossy()),
+        true,
+    );
+    assert!(
+        rendered.contains("path = ~/.face"),
+        "una ruta inexistente debe caer a ~/.face:\n{}",
+        rendered
+    );
+
+    // 5. Extensión no admitida: cae a ~/.face.
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let gif = tmp.path().join("animado.gif");
+    fs::write(&gif, b"gif").expect("write unsupported avatar");
+    let (rendered, _) = render_lock_preset_with_avatar(
+        tmp.path(),
+        Some(&gif.to_string_lossy()),
+        true,
+    );
+    assert!(
+        rendered.contains("path = ~/.face"),
+        "una extensión no admitida debe caer a ~/.face:\n{}",
+        rendered
+    );
+}

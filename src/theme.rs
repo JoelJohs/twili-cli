@@ -1088,6 +1088,32 @@ pub fn read_lock_preset() -> String {
     "notch-frame".to_string()
 }
 
+fn read_configured_avatar_path(state_home: &Path, home_dir: &Path) -> Option<String> {
+    let cfg_path = state_home.join("twili").join("config.json");
+    if let Ok(raw) = fs::read_to_string(cfg_path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(avatar) = val.get("avatarPath").and_then(|v| v.as_str()) {
+                let trimmed = avatar.trim();
+                let stripped = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+                let path = Path::new(stripped);
+                if path.is_file() {
+                    let ext = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.to_ascii_lowercase());
+                    if matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg" | "webp")) {
+                        return Some(stripped.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if home_dir.join(".face").is_file() {
+        return Some("~/.face".to_string());
+    }
+    None
+}
+
 fn read_configured_fonts(state_home: &Path) -> (String, String) {
     let cfg_path = state_home.join("twili").join("config.json");
     if let Ok(raw) = fs::read_to_string(cfg_path) {
@@ -1286,7 +1312,7 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
     };
     let lock_preset = read_lock_preset();
     let (ui_font, mono_font) = read_configured_fonts(&state_home);
-    let has_face = PathBuf::from(&home_dir).join(".face").is_file();
+    let avatar_path = read_configured_avatar_path(&state_home, Path::new(&home_dir)).unwrap_or_default();
 
     let env = Environment::new();
     for t in targets {
@@ -1307,7 +1333,7 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
             lock_preset => lock_preset,
             ui_font => ui_font,
             mono_font => mono_font,
-            has_face => has_face,
+            avatar_path => avatar_path,
         }).map_err(|e| format!("Error renderizando {}: {}", t.name, e))?;
 
         if t.name.starts_with("zen_") {
