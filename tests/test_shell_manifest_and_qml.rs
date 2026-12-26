@@ -392,10 +392,138 @@ fn copy_dir_all(src: &Path, dst: &Path) {
 }
 
 const QUICKSHELL_LOADER_QML: &str = r#"import QtQuick
+import QtQuick.Window
 import Quickshell
 import Quickshell.Io
 
 ShellRoot {
+    id: root
+
+    property var errors: []
+    property var skipped: []
+    property var lockWindow: null
+    property var lockItem: null
+    property var lockComp: null
+    property int lockIndex: -1
+    property var lockStyles: [
+        { label: "side-card", preset: "side-card", expected: "side-card" },
+        { label: "notch-frame", preset: "notch-frame", expected: "notch-frame" },
+        { label: "caelestia-bento", preset: "caelestia-bento", expected: "caelestia-bento" },
+        { label: "minimal-center", preset: "minimal-center", expected: "minimal-center" },
+        { label: "inventado", preset: "estilo-inventado", expected: "side-card" }
+    ]
+
+    function currentLockLabel(): string {
+        return root.lockIndex >= 0 && root.lockIndex < root.lockStyles.length
+            ? root.lockStyles[root.lockIndex].label : "";
+    }
+
+    function finishLockStyle(): void {
+        console.log("LOCK_STYLE_END " + root.currentLockLabel());
+        if (root.lockItem) {
+            root.lockItem.destroy();
+            root.lockItem = null;
+        }
+        if (root.lockComp) {
+            root.lockComp.destroy();
+            root.lockComp = null;
+        }
+        Qt.callLater(root.nextLockStyle);
+    }
+
+    function nextLockStyle(): void {
+        root.lockIndex += 1;
+        if (root.lockIndex >= root.lockStyles.length) {
+            if (root.lockWindow) {
+                root.lockWindow.destroy();
+                root.lockWindow = null;
+            }
+            if (root.skipped.length > 0) {
+                console.log("LOAD_SKIPPED: " + root.skipped.join(", "));
+            }
+            if (root.errors.length === 0) {
+                console.log("LOAD_OK");
+            } else {
+                console.log("LOAD_ERROR: " + root.errors.join(" | "));
+            }
+            Qt.quit();
+            return;
+        }
+        var spec = root.lockStyles[root.lockIndex];
+        console.log("LOCK_STYLE_BEGIN " + spec.label);
+        if (!root.lockWindow) {
+            try {
+                root.lockWindow = Qt.createQmlObject(
+                    'import QtQuick.Window; Window { visible: true; width: 1920; height: 1080; }',
+                    root, "LockTestWindow");
+            } catch (e) {
+                root.errors.push("lock " + spec.label + ": no se pudo crear la ventana: " + e);
+                root.finishLockStyle();
+                return;
+            }
+        }
+        var comp = Qt.createComponent(Qt.resolvedUrl("popups/lock/LockContent.qml"), Component.PreferSynchronous);
+        if (comp.status !== Component.Ready) {
+            root.errors.push("lock " + spec.label + ": no carga LockContent.qml: " + comp.errorString());
+            root.finishLockStyle();
+            return;
+        }
+        root.lockComp = comp;
+        var item = null;
+        try {
+            item = comp.createObject(root.lockWindow.contentItem, {
+                width: 1920,
+                height: 1080,
+                preset: spec.preset
+            });
+        } catch (e) {
+            root.errors.push("lock " + spec.label + ": error al crear LockContent: " + e);
+            root.finishLockStyle();
+            return;
+        }
+        if (!item) {
+            root.errors.push("lock " + spec.label + ": createObject devolvió null: " + comp.errorString());
+            root.finishLockStyle();
+            return;
+        }
+        root.lockItem = item;
+        lockCheckTimer.restart();
+    }
+
+    function checkLockStyle(): void {
+        var spec = root.lockStyles[root.lockIndex];
+        var item = root.lockItem;
+        var errs = [];
+        if (!item) {
+            errs.push("no se creó");
+        } else {
+            if (item.activePreset !== spec.expected) {
+                errs.push("activePreset=" + item.activePreset + " (esperado " + spec.expected + ")");
+            }
+            var pwd = item.passwordInput;
+            if (!pwd) {
+                errs.push("campo de contraseña inexistente");
+            } else {
+                if (pwd.objectName !== "lock_password_input") errs.push("objectName=" + pwd.objectName);
+                if (!pwd.visible) errs.push("visible=false");
+                if (!(pwd.width > 0)) errs.push("width=" + pwd.width);
+                if (!(pwd.height > 0)) errs.push("height=" + pwd.height);
+                if (!pwd.activeFocus) errs.push("activeFocus=false");
+            }
+        }
+        if (errs.length > 0) {
+            root.errors.push("lock " + spec.label + ": " + errs.join(", "));
+        }
+        root.finishLockStyle();
+    }
+
+    Timer {
+        id: lockCheckTimer
+        interval: 120
+        repeat: false
+        onTriggered: root.checkLockStyle()
+    }
+
     Component.onCompleted: {
         var files = [
             "Bar.qml",
@@ -412,8 +540,6 @@ ShellRoot {
             "popups/Dashboard/cards/config/SystemConfigPage.qml",
             "popups/Dashboard/cards/config/WindowsPage.qml"
         ];
-        var errors = [];
-        var skipped = [];
         for (var i = 0; i < files.length; i++) {
             var comp = Qt.createComponent(Qt.resolvedUrl(files[i]), Component.PreferSynchronous);
             if (comp.status !== Component.Ready) {
@@ -426,24 +552,57 @@ ShellRoot {
                     }
                 }
                 if (other.length === 0) {
-                    skipped.push(files[i]);
+                    root.skipped.push(files[i]);
                 } else {
-                    errors.push(files[i] + ": " + other.join(" "));
+                    root.errors.push(files[i] + ": " + other.join(" "));
                 }
             }
         }
-        if (skipped.length > 0) {
-            console.log("LOAD_SKIPPED: " + skipped.join(", "));
-        }
-        if (errors.length === 0) {
-            console.log("LOAD_OK");
-        } else {
-            console.log("LOAD_ERROR: " + errors.join(" | "));
-        }
-        Qt.quit();
+        root.nextLockStyle();
     }
 }
 "#;
+
+fn lock_style_qml_errors(log: &str) -> Vec<String> {
+    const QML_ERROR_MARKERS: &[&str] = &[
+        "ReferenceError:",
+        "TypeError:",
+        "SyntaxError:",
+        "RangeError:",
+        "URIError:",
+        "Unable to assign",
+        "Cannot assign",
+        "Binding loop detected",
+        "Cannot read property",
+        "Cannot call method",
+        "is not defined",
+    ];
+    let mut style: Option<String> = None;
+    let mut errors = Vec::new();
+    for raw in log.lines() {
+        if let Some(pos) = raw.find("LOCK_STYLE_BEGIN ") {
+            style = Some(raw[pos + "LOCK_STYLE_BEGIN ".len()..].trim().to_string());
+            continue;
+        }
+        if raw.contains("LOCK_STYLE_END ") {
+            style = None;
+            continue;
+        }
+        let Some(label) = style.as_deref() else {
+            continue;
+        };
+        let is_qml_error = raw.contains("ERROR scene:")
+            || (raw.contains("WARN scene:")
+                && QML_ERROR_MARKERS.iter().any(|marker| raw.contains(marker)));
+        if is_qml_error {
+            let line = format!("lock {}: {}", label, raw.trim());
+            if !errors.contains(&line) {
+                errors.push(line);
+            }
+        }
+    }
+    errors
+}
 
 #[test]
 fn test_quickshell_shell_loads_in_isolated_copy() {
@@ -506,6 +665,13 @@ fn test_quickshell_shell_loads_in_isolated_copy() {
         if log.contains("LOAD_OK") {
             let _ = child.kill();
             let _ = child.wait();
+            let log = fs::read_to_string(&log_path).unwrap_or_default();
+            let qml_errors = lock_style_qml_errors(&log);
+            assert!(
+                qml_errors.is_empty(),
+                "Errores de QML al cargar los estilos de bloqueo:\n{}",
+                qml_errors.join("\n")
+            );
             return;
         }
         if log.contains("LOAD_ERROR") {
