@@ -1344,12 +1344,138 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
             .map_err(|e| format!("Error escribiendo {}: {}", t.out_path.display(), e))?;
     }
 
+    // KDE (polkit-kde-agent, diálogos Qt): solo se sustituyen las secciones de color.
+    let kdeglobals_path = config_home.join("kdeglobals");
+    let existing_kdeglobals = match fs::read_to_string(&kdeglobals_path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("Error leyendo {}: {}", kdeglobals_path.display(), e)),
+    };
+    let merged_kdeglobals =
+        merge_kdeglobals(&existing_kdeglobals, &render_kdeglobals_sections(state));
+    backup_if_unmanaged(&kdeglobals_path);
+    atomic_write(&kdeglobals_path, &merged_kdeglobals)
+        .map_err(|e| format!("Error escribiendo {}: {}", kdeglobals_path.display(), e))?;
+
     // Asegurar kvantum.kvconfig con theme=Twili
     let kvantum_general = config_home.join("Kvantum").join("kvantum.kvconfig");
     backup_if_unmanaged(&kvantum_general);
     let _ = atomic_write(&kvantum_general, "[General]\ntheme=Twili\n");
 
     Ok(())
+}
+
+const KDE_COLOR_SECTIONS: &[&str] = &[
+    "Colors:Window",
+    "Colors:View",
+    "Colors:Button",
+    "Colors:Selection",
+    "Colors:Tooltip",
+    "Colors:Header",
+    "Colors:Complementary",
+];
+
+fn kde_ensure_contrast(fg: &str, bg: &str, alt: &str, is_dark: bool) -> String {
+    let bg_lum = relative_luminance(bg);
+    let alt_lum = relative_luminance(alt);
+    let worst = if is_dark {
+        if bg_lum >= alt_lum { bg } else { alt }
+    } else if bg_lum <= alt_lum {
+        bg
+    } else {
+        alt
+    };
+    ensure_wcag_contrast(fg, worst, 4.5, is_dark)
+}
+
+fn render_kde_section(
+    name: &str,
+    bg: &str,
+    alt: &str,
+    colors: &HashMap<String, String>,
+    is_dark: bool,
+) -> String {
+    let fallback = if is_dark { "#ffffff" } else { "#000000" };
+    let pick = |key: &str| colors.get(key).map(String::as_str).unwrap_or(fallback);
+    let fg = |key: &str| kde_ensure_contrast(pick(key), bg, alt, is_dark);
+    let selected = name == "Colors:Selection";
+    let normal_key = if selected { "on_primary" } else { "on_surface" };
+    let active_key = if selected { "on_primary" } else { "primary" };
+    let inactive_key = if selected { "on_primary" } else { "on_surface_variant" };
+    let link_key = if selected { "on_primary" } else { "primary" };
+    let visited_key = if selected { "on_primary" } else { "secondary" };
+    let decoration_focus = fg("primary");
+    let decoration_hover = fg("primary");
+
+    format!(
+        "[{name}]\nBackgroundAlternate={alt}\nBackgroundNormal={bg}\nDecorationFocus={decoration_focus}\nDecorationHover={decoration_hover}\nForegroundActive={}\nForegroundInactive={}\nForegroundLink={}\nForegroundNegative={}\nForegroundNeutral={}\nForegroundNormal={}\nForegroundPositive={}\nForegroundVisited={}\n",
+        fg(active_key),
+        fg(inactive_key),
+        fg(link_key),
+        fg("error"),
+        fg("warning"),
+        fg(normal_key),
+        fg("success"),
+        fg(visited_key),
+    )
+}
+
+fn render_kdeglobals_sections(state: &ThemeState) -> String {
+    let is_dark = state.mode != "light";
+    let fallback = if is_dark { "#000000" } else { "#ffffff" };
+    let pick = |key: &str, default: &str| {
+        state
+            .colors
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| default.to_string())
+    };
+    let surface = pick("surface", fallback);
+    let background = pick("background", &surface);
+    let container = pick("surface_container", &surface);
+    let container_low = pick("surface_container_low", &surface);
+    let container_lowest = pick("surface_container_lowest", &container_low);
+    let container_high = pick("surface_container_high", &container);
+    let container_highest = pick("surface_container_highest", &container_high);
+    let primary = pick("primary", "");
+    let primary = if primary.is_empty() {
+        pick("on_surface", if is_dark { "#ffffff" } else { "#000000" })
+    } else {
+        primary
+    };
+
+    [
+        ("Colors:Window", background.as_str(), container.as_str()),
+        ("Colors:View", container_lowest.as_str(), container_low.as_str()),
+        ("Colors:Button", container_high.as_str(), container.as_str()),
+        ("Colors:Selection", primary.as_str(), primary.as_str()),
+        ("Colors:Tooltip", container_highest.as_str(), container_high.as_str()),
+        ("Colors:Header", container.as_str(), container_high.as_str()),
+        ("Colors:Complementary", container_low.as_str(), surface.as_str()),
+    ]
+    .into_iter()
+    .map(|(name, bg, alt)| render_kde_section(name, bg, alt, &state.colors, is_dark))
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+fn merge_kdeglobals(existing: &str, sections: &str) -> String {
+    let mut kept = String::with_capacity(existing.len() + sections.len() + 1);
+    let mut skipping = false;
+    for line in existing.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if let Some(name) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            skipping = KDE_COLOR_SECTIONS.contains(&name);
+        }
+        if !skipping {
+            kept.push_str(line);
+        }
+    }
+    if !kept.is_empty() && !kept.ends_with('\n') {
+        kept.push('\n');
+    }
+    kept.push_str(sections);
+    kept
 }
 
 fn backup_if_unmanaged(path: &Path) {

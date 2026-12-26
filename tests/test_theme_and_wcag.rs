@@ -429,6 +429,217 @@ fn test_render_all_templates_reuses_desktop_lock_wallpaper_when_sddm_source_matc
 }
 
 
+fn parse_kde_sections(content: &str) -> HashMap<String, HashMap<String, String>> {
+    let mut out: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut current: Option<String> = None;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            let name = trimmed[1..trimmed.len() - 1].to_string();
+            out.entry(name.clone()).or_default();
+            current = Some(name);
+        } else if let Some(name) = &current {
+            if let Some((key, value)) = trimmed.split_once('=') {
+                out.get_mut(name)
+                    .expect("section inserted")
+                    .insert(key.trim().to_string(), value.trim().to_string());
+            }
+        }
+    }
+    out
+}
+
+fn kde_header_count(content: &str, name: &str) -> usize {
+    let header = format!("[{}]", name);
+    content.lines().filter(|line| line.trim() == header).count()
+}
+
+fn state_from_palette(id: &str, mode: &str) -> twili::theme::ThemeState {
+    let palette = twili::palettes::find(id).expect("palette exists");
+    let colors = twili::palettes::load_colors(palette, mode).expect("palette colors");
+    twili::theme::ThemeState {
+        version: 1,
+        mode: mode.into(),
+        mode_override: mode.into(),
+        preset: palette.id.into(),
+        style: "auto".into(),
+        wallpaper_path: None,
+        timestamp: "2026-01-01T00:00:00Z".into(),
+        colors,
+    }
+}
+
+#[test]
+fn test_kdeglobals_created_when_missing() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (config_home, _state_home, _cache_home) = setup_isolated_theme_env(tmp.path());
+    let state = state_from_palette("caelestia-default", "dark");
+    let path = config_home.join("kdeglobals");
+    assert!(!path.exists());
+
+    twili::theme::render_all_templates(&state).expect("render_all_templates");
+
+    assert!(path.is_file(), "kdeglobals debe crearse si no existe");
+    assert!(!config_home.join("kdeglobals.twili-bak").exists());
+    let content = fs::read_to_string(&path).expect("read kdeglobals");
+    for name in [
+        "Colors:Window",
+        "Colors:View",
+        "Colors:Button",
+        "Colors:Selection",
+        "Colors:Tooltip",
+        "Colors:Header",
+        "Colors:Complementary",
+    ] {
+        assert_eq!(kde_header_count(&content, name), 1, "falta o duplica {name}");
+        let sections = parse_kde_sections(&content);
+        let body = sections.get(name).unwrap_or_else(|| panic!("sección {name}"));
+        assert!(body.contains_key("BackgroundNormal"), "{name} sin BackgroundNormal");
+        assert!(body.contains_key("ForegroundNormal"), "{name} sin ForegroundNormal");
+    }
+    let sections = parse_kde_sections(&content);
+    let window = sections.get("Colors:Window").expect("Window");
+    assert_eq!(window["BackgroundNormal"], state.colors["background"]);
+    assert_eq!(window["ForegroundNormal"], state.colors["on_surface"]);
+}
+
+#[test]
+fn test_kdeglobals_preserves_other_sections_and_backs_up_once() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (config_home, _state_home, _cache_home) = setup_isolated_theme_env(tmp.path());
+    let path = config_home.join("kdeglobals");
+    fs::create_dir_all(&config_home).expect("create config dir");
+    let original = "[General]\nColorScheme=Old\n\n[Colors:Window]\nBackgroundNormal=#ff00ff\nForegroundNormal=#000000\n\n[KFileDialog Settings]\nAllow Expansion=false\nSpeedbar Width=174\n\n[Colors:Header][Inactive]\nBackgroundNormal=#123456\n";
+    let kept = "[General]\nColorScheme=Old\n\n[KFileDialog Settings]\nAllow Expansion=false\nSpeedbar Width=174\n\n[Colors:Header][Inactive]\nBackgroundNormal=#123456\n";
+    fs::write(&path, original).expect("write original kdeglobals");
+    let state = state_from_palette("caelestia-default", "dark");
+
+    twili::theme::render_all_templates(&state).expect("render_all_templates");
+
+    let rendered = fs::read_to_string(&path).expect("read kdeglobals");
+    assert!(rendered.starts_with(kept), "secciones ajenas alteradas:\n{rendered}");
+    assert!(!rendered.contains("#ff00ff"), "la sección vieja debe sustituirse");
+    assert!(rendered[kept.len()..].starts_with("[Colors:"), "se esperaban secciones al final");
+    assert_eq!(kde_header_count(&rendered, "Colors:Window"), 1);
+    assert_eq!(
+        fs::read_to_string(config_home.join("kdeglobals.twili-bak")).expect("backup"),
+        original
+    );
+}
+
+#[test]
+fn test_kdeglobals_apply_twice_does_not_duplicate_and_changes_with_theme() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (config_home, _state_home, _cache_home) = setup_isolated_theme_env(tmp.path());
+    let path = config_home.join("kdeglobals");
+    fs::create_dir_all(&config_home).expect("create config dir");
+    let original = "[KFileDialog Settings]\nSort by=Name\n";
+    fs::write(&path, original).expect("write original kdeglobals");
+    let dark = state_from_palette("caelestia-default", "dark");
+
+    twili::theme::render_all_templates(&dark).expect("render dark");
+    let first = fs::read_to_string(&path).expect("read dark");
+    twili::theme::render_all_templates(&dark).expect("render dark again");
+    let second = fs::read_to_string(&path).expect("read dark again");
+    assert_eq!(first, second, "aplicar dos veces debe ser idempotente");
+    for name in [
+        "Colors:Window",
+        "Colors:View",
+        "Colors:Button",
+        "Colors:Selection",
+        "Colors:Tooltip",
+        "Colors:Header",
+        "Colors:Complementary",
+    ] {
+        assert_eq!(kde_header_count(&first, name), 1, "duplicado {name}");
+    }
+
+    let light = state_from_palette("caelestia-default", "light");
+    twili::theme::render_all_templates(&light).expect("render light");
+    let after_light = fs::read_to_string(&path).expect("read light");
+    for name in [
+        "Colors:Window",
+        "Colors:View",
+        "Colors:Button",
+        "Colors:Selection",
+        "Colors:Tooltip",
+        "Colors:Header",
+        "Colors:Complementary",
+    ] {
+        assert_eq!(kde_header_count(&after_light, name), 1, "duplicado {name}");
+    }
+    let sections = parse_kde_sections(&after_light);
+    assert_eq!(
+        sections["Colors:Window"]["BackgroundNormal"],
+        light.colors["background"]
+    );
+    assert_eq!(
+        fs::read_to_string(config_home.join("kdeglobals.twili-bak")).expect("backup"),
+        original,
+        "el respaldo debe conservar el original aunque se apliquen más temas"
+    );
+}
+
+#[test]
+fn test_kdeglobals_text_contrast_at_least_4_5_dark_and_light() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    for (id, mode) in [
+        ("caelestia-default", "dark"),
+        ("caelestia-default", "light"),
+        ("catppuccin-mocha", "dark"),
+        ("catppuccin-latte", "light"),
+    ] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (config_home, _state_home, _cache_home) = setup_isolated_theme_env(tmp.path());
+        let state = state_from_palette(id, mode);
+        twili::theme::render_all_templates(&state).expect("render_all_templates");
+        let content = fs::read_to_string(config_home.join("kdeglobals")).expect("read kdeglobals");
+        let sections = parse_kde_sections(&content);
+        for name in [
+            "Colors:Window",
+            "Colors:View",
+            "Colors:Button",
+            "Colors:Selection",
+            "Colors:Tooltip",
+            "Colors:Header",
+            "Colors:Complementary",
+        ] {
+            let body = sections.get(name).unwrap_or_else(|| panic!("falta {name}"));
+            let backgrounds = ["BackgroundNormal", "BackgroundAlternate"];
+            let foregrounds = [
+                "DecorationFocus",
+                "DecorationHover",
+                "ForegroundActive",
+                "ForegroundInactive",
+                "ForegroundLink",
+                "ForegroundNegative",
+                "ForegroundNeutral",
+                "ForegroundNormal",
+                "ForegroundPositive",
+                "ForegroundVisited",
+            ];
+            for fg_key in foregrounds {
+                for bg_key in backgrounds {
+                    let cr = contrast_ratio(&body[fg_key], &body[bg_key]);
+                    assert!(
+                        cr >= 4.5,
+                        "{id} {mode} {name} {fg_key} sobre {bg_key}: contraste {cr:.2} < 4.5 ({} sobre {})",
+                        body[fg_key],
+                        body[bg_key]
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            sections["Colors:Window"]["BackgroundNormal"],
+            state.colors["background"]
+        );
+    }
+}
+
 #[test]
 fn test_theme_state_without_style_loads_as_auto() {
     let raw = r#"{
