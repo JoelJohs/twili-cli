@@ -403,7 +403,14 @@ ShellRoot {
             "popups/Dashboard/views/AppsView.qml",
             "popups/Dashboard/views/ConfigView.qml",
             "popups/Dashboard/views/HomeView.qml",
-            "popups/Dashboard/views/SystemView.qml"
+            "popups/Dashboard/views/SystemView.qml",
+            "popups/Dashboard/cards/config/AppearancePage.qml",
+            "popups/Dashboard/cards/config/DisplayPage.qml",
+            "popups/Dashboard/cards/config/EnergyPage.qml",
+            "popups/Dashboard/cards/config/KeybindsPage.qml",
+            "popups/Dashboard/cards/config/LockBootPage.qml",
+            "popups/Dashboard/cards/config/SystemConfigPage.qml",
+            "popups/Dashboard/cards/config/WindowsPage.qml"
         ];
         var errors = [];
         var skipped = [];
