@@ -638,7 +638,7 @@ fn test_cli_theme_styles_json_and_style_command() {
     twili::theme::apply_preset("mocha").expect("apply preset mocha");
     assert_eq!(
         twili::theme::load_theme_state().expect("state after preset").preset,
-        "mocha"
+        "catppuccin-mocha"
     );
 
     assert_cmd::Command::cargo_bin("twili")
@@ -812,6 +812,275 @@ fn test_video_lock_wallpaper_reuses_frame_until_source_changes() {
         stamp_before,
         "failed ffmpeg must not overwrite the source stamp"
     );
+
+    std::env::set_var("PATH", old_path);
+}
+
+fn valid_hex_color(hex: &str) -> bool {
+    hex.len() == 7
+        && hex.starts_with('#')
+        && hex[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+#[test]
+fn test_fixed_palettes_load_all_files_keys_and_contrast() {
+    let variants = twili::palettes::PALETTES;
+    assert_eq!(variants.len(), 24, "deben existir 24 variantes fijas");
+    let mut file_count = 0usize;
+    for palette in variants {
+        let modes = palette.modes();
+        assert!(!modes.is_empty(), "{} debe tener modos", palette.id);
+        for file in palette.files {
+            file_count += 1;
+            let colors = twili::palettes::load_colors(palette, file.mode)
+                .unwrap_or_else(|e| panic!("cargar {} [{}]: {}", palette.id, file.mode, e));
+            for key in twili::palettes::REQUIRED_KEYS {
+                assert!(
+                    colors.contains_key(*key),
+                    "{} [{}] no tiene la clave {}",
+                    palette.id,
+                    file.mode,
+                    key
+                );
+            }
+            for (key, value) in &colors {
+                assert!(
+                    valid_hex_color(value),
+                    "{} [{}] {} tiene color inválido: {}",
+                    palette.id,
+                    file.mode,
+                    key,
+                    value
+                );
+            }
+            assert_eq!(colors["warning"], colors["yellow"], "{} [{}]: warning = yellow", palette.id, file.mode);
+            assert_eq!(colors["term_bg"], colors["surface"], "{} [{}]: term_bg = surface", palette.id, file.mode);
+            assert_eq!(colors["term_fg"], colors["on_surface"], "{} [{}]: term_fg = on_surface", palette.id, file.mode);
+            let on_primary = contrast_ratio(&colors["on_primary"], &colors["primary"]);
+            assert!(
+                on_primary >= 4.5,
+                "{} [{}]: on_primary/primary {:.2} < 4.5",
+                palette.id,
+                file.mode,
+                on_primary
+            );
+            let primary_surface = contrast_ratio(&colors["primary"], &colors["surface"]);
+            assert!(
+                primary_surface >= 3.0,
+                "{} [{}]: primary/surface {:.2} < 3.0",
+                palette.id,
+                file.mode,
+                primary_surface
+            );
+        }
+    }
+    assert_eq!(file_count, 29, "deben cargarse los 29 archivos de Caelestia");
+}
+
+#[test]
+fn test_fixed_palette_survives_wallpaper_change_and_updates_lock_images() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (_config_home, state_home, cache_home) = setup_isolated_theme_env(tmp.path());
+    let config_home = _config_home;
+    let bin = tmp.path().join("bin");
+    write_fake_system_bins(&bin);
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), old_path));
+
+    let img1 = tmp.path().join("red.png");
+    let img2 = tmp.path().join("blue.png");
+    save_solid_png(&img1, [220, 40, 40]);
+    save_solid_png(&img2, [40, 70, 220]);
+
+    twili::theme::apply_theme_from_wallpaper(&img1, "dark", None).expect("apply first wallpaper");
+    let fixed = twili::theme::apply_preset("catppuccin-mocha").expect("apply fixed palette");
+    assert_eq!(fixed.preset, "catppuccin-mocha");
+    assert_eq!(fixed.mode, "dark");
+    let colors_before = fixed.colors.clone();
+
+    assert_dominant_channel(&cache_home.join("twili/lock_wallpaper_blurred.png"), 0);
+    let colors_conf_before = fs::read_to_string(config_home.join("hypr/colors.conf")).expect("read colors.conf");
+    assert!(colors_conf_before.contains("lock_wallpaper_blurred.png"));
+
+    let after = twili::theme::apply_theme_from_wallpaper(&img2, "dark", None)
+        .expect("change wallpaper keeping fixed palette");
+    assert_eq!(after.preset, "catppuccin-mocha");
+    assert_eq!(after.mode, "dark");
+    assert_eq!(after.style, fixed.style);
+    assert_eq!(after.colors, colors_before, "la paleta fija debe conservar los colores");
+    assert_eq!(
+        after.wallpaper_path.as_deref(),
+        Some(img2.to_string_lossy().as_ref()),
+        "el fondo debe actualizarse"
+    );
+    assert_dominant_channel(&cache_home.join("twili/lock_wallpaper_blurred.png"), 2);
+    let colors_conf_after = fs::read_to_string(config_home.join("hypr/colors.conf")).expect("read colors.conf");
+    assert!(colors_conf_after.contains("lock_wallpaper_blurred.png"));
+
+    let persisted = twili::theme::load_theme_state().expect("persisted state");
+    assert_eq!(persisted.preset, "catppuccin-mocha");
+    assert_eq!(
+        persisted.wallpaper_path.as_deref(),
+        Some(img2.to_string_lossy().as_ref())
+    );
+    assert_eq!(persisted.colors, colors_before);
+    assert!(state_home.join("twili/theme/current.json").is_file());
+
+    let background = twili::theme::apply_preset("auto").expect("preset auto returns to background");
+    assert_eq!(background.preset, "auto");
+    assert_ne!(background.colors, colors_before);
+
+    std::env::set_var("PATH", old_path);
+}
+
+#[test]
+fn test_single_light_palette_keeps_override_and_style_recovers_mode() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (_config_home, _state_home, _cache_home) = setup_isolated_theme_env(tmp.path());
+    let bin = tmp.path().join("bin");
+    write_fake_system_bins(&bin);
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), old_path));
+
+    let img = tmp.path().join("wall.png");
+    save_solid_png(&img, [40, 120, 200]);
+    twili::theme::apply_theme_from_wallpaper(&img, "dark", None).expect("apply dark wallpaper");
+
+    let latte = twili::theme::apply_preset("catppuccin-latte").expect("apply light-only palette");
+    assert_eq!(latte.preset, "catppuccin-latte");
+    assert_eq!(latte.mode, "light");
+    assert_eq!(latte.mode_override, "dark", "no debe cambiar mode_override");
+
+    let back = twili::theme::set_theme_style("auto").expect("return to background style");
+    assert_eq!(back.preset, "auto");
+    assert_eq!(back.style, "auto");
+    assert_eq!(back.mode, "dark", "el modo de Joel debe recuperarse");
+    assert_eq!(back.mode_override, "dark");
+
+    twili::theme::set_theme_mode("light").expect("set light with background");
+    let caelestia = twili::theme::apply_preset("caelestia-default").expect("apply dual-mode palette");
+    assert_eq!(caelestia.preset, "caelestia-default");
+    assert_eq!(caelestia.mode, "light", "paleta de dos modos usa el modo vigente");
+    assert_eq!(caelestia.mode_override, "light");
+
+    std::env::set_var("PATH", old_path);
+}
+
+#[test]
+fn test_missing_palette_mode_fails_without_touching_current_json() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (_config_home, state_home, _cache_home) = setup_isolated_theme_env(tmp.path());
+    let bin = tmp.path().join("bin");
+    write_fake_system_bins(&bin);
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), old_path));
+
+    let img = tmp.path().join("wall.png");
+    save_solid_png(&img, [40, 120, 200]);
+    twili::theme::apply_theme_from_wallpaper(&img, "dark", None).expect("apply wallpaper");
+    twili::theme::apply_preset("catppuccin-mocha").expect("apply dark-only palette");
+
+    let state_file = state_home.join("twili/theme/current.json");
+    let before = fs::read_to_string(&state_file).expect("read current.json");
+
+    let err = twili::theme::set_theme_mode("light").expect_err("modo inexistente debe fallar");
+    assert!(
+        err.contains("catppuccin-mocha") && err.to_lowercase().contains("light"),
+        "error claro requerido, fue: {}",
+        err
+    );
+    assert_eq!(
+        fs::read_to_string(&state_file).expect("read current.json after error"),
+        before,
+        "el error de modo no debe alterar current.json"
+    );
+
+    let out = assert_cmd::Command::cargo_bin("twili")
+        .expect("twili bin")
+        .args(["scheme", "set", "catppuccin-mocha", "--mode", "light"])
+        .output()
+        .expect("run scheme set");
+    assert!(!out.status.success(), "scheme set con modo ausente debe fallar");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("catppuccin-mocha") && stderr.to_lowercase().contains("light"),
+        "stderr sin error claro: {}",
+        stderr
+    );
+    assert_eq!(
+        fs::read_to_string(&state_file).expect("read current.json after CLI error"),
+        before,
+        "el CLI no debe alterar current.json al fallar"
+    );
+
+    std::env::set_var("PATH", old_path);
+}
+
+#[test]
+fn test_theme_palettes_json_lists_24_variants_without_applying() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (_config_home, state_home, _cache_home) = setup_isolated_theme_env(tmp.path());
+    let bin = tmp.path().join("bin");
+    write_fake_system_bins(&bin);
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), old_path));
+
+    let img = tmp.path().join("wall.png");
+    save_solid_png(&img, [230, 220, 190]);
+    twili::theme::apply_theme_from_wallpaper(&img, "light", None).expect("apply light wallpaper");
+
+    let state_file = state_home.join("twili/theme/current.json");
+    let before = fs::read_to_string(&state_file).expect("read current.json before palettes");
+
+    let out = assert_cmd::Command::cargo_bin("twili")
+        .expect("twili bin")
+        .args(["theme", "palettes", "--json"])
+        .output()
+        .expect("run theme palettes");
+    assert!(
+        out.status.success(),
+        "theme palettes --json failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).expect("palettes json");
+    let arr = parsed.as_array().expect("palettes must be a JSON array");
+    assert_eq!(arr.len(), 24);
+    let ids: Vec<&str> = arr.iter().filter_map(|v| v["id"].as_str()).collect();
+    for expected in ["caelestia-default", "catppuccin-latte", "catppuccin-mocha", "gruvbox-medium", "nord-medium"] {
+        assert!(ids.contains(&expected), "falta la variante {}", expected);
+    }
+    for item in arr {
+        assert!(item["name"].as_str().is_some_and(|s| !s.is_empty()), "name legible requerido: {}", item);
+        let modes = item["modes"].as_array().expect("modes array");
+        assert!(!modes.is_empty());
+        for mode in modes {
+            assert!(matches!(mode.as_str(), Some("dark" | "light")));
+        }
+        for key in ["primary", "secondary", "tertiary", "surface_container"] {
+            let value = item[key].as_str().unwrap_or_else(|| panic!("falta {} en {}", key, item));
+            assert!(valid_hex_color(value), "{} inválido en {}: {}", key, item, value);
+        }
+    }
+
+    let by_id = |id: &str| arr.iter().find(|v| v["id"] == id).expect("palette sample");
+    let latte = twili::palettes::find("catppuccin-latte").expect("latte");
+    let latte_colors = twili::palettes::load_colors(latte, "light").expect("latte colors");
+    assert_eq!(by_id("catppuccin-latte")["primary"], latte_colors["primary"]);
+
+    let caelestia = twili::palettes::find("caelestia-default").expect("caelestia");
+    let caelestia_light = twili::palettes::load_colors(caelestia, "light").expect("caelestia light");
+    assert_eq!(by_id("caelestia-default")["primary"], caelestia_light["primary"]);
+
+    let mocha = twili::palettes::find("catppuccin-mocha").expect("mocha");
+    let mocha_colors = twili::palettes::load_colors(mocha, "dark").expect("mocha colors");
+    assert_eq!(by_id("catppuccin-mocha")["primary"], mocha_colors["primary"]);
+
+    let after = fs::read_to_string(&state_file).expect("read current.json after palettes");
+    assert_eq!(before, after, "theme palettes --json no debe aplicar nada");
 
     std::env::set_var("PATH", old_path);
 }

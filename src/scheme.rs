@@ -140,6 +140,20 @@ pub fn run_scheme(action: SchemeCommands) -> Result<(), String> {
                     .ok_or_else(|| format!("Esquema desconocido: '{name}'"))?
             };
 
+            if let Some(fixed) = crate::palettes::for_scheme(preset.family, preset.flavour) {
+                let state = theme::apply_fixed_palette(fixed, args.mode.as_deref())?;
+                println!(
+                    "\x1b[32m✔\x1b[0m Esquema aplicado: {} (paleta fija, {})",
+                    state.preset, state.mode
+                );
+                if args.notify {
+                    let _ = Command::new("notify-send")
+                        .args(["-a", "Twili", "Esquema actualizado", &format!("{} ({})", state.preset, state.mode)])
+                        .status();
+                }
+                return Ok(());
+            }
+
             let mode = args.mode.as_deref().unwrap_or(preset.mode);
             let variant = args.variant.as_deref().unwrap_or(preset.variant);
             let scheme_type = format!("scheme-{variant}");

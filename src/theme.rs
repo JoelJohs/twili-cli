@@ -6,6 +6,8 @@ use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::palettes::{self, FixedPalette};
+
 fn default_style_name() -> String {
     "auto".to_string()
 }
@@ -1478,7 +1480,7 @@ pub fn apply_theme_from_wallpaper(
     scheme_type: Option<&str>,
 ) -> Result<ThemeState, String> {
     let _lock = acquire_theme_lock();
-    apply_theme_from_wallpaper_inner(wall_path, mode_arg, scheme_type, None)
+    apply_theme_from_wallpaper_inner(wall_path, mode_arg, scheme_type, None, false)
 }
 
 fn apply_theme_from_wallpaper_inner(
@@ -1486,8 +1488,22 @@ fn apply_theme_from_wallpaper_inner(
     mode_arg: &str,
     scheme_type: Option<&str>,
     style_override: Option<&str>,
+    reset_fixed_palette: bool,
 ) -> Result<ThemeState, String> {
     let current_state = load_theme_state();
+    if !reset_fixed_palette && style_override.is_none() {
+        if let Some(ref current) = current_state {
+            if palettes::find(&current.preset).is_some() {
+                let mut kept = current.clone();
+                kept.wallpaper_path = Some(wall_path.to_string_lossy().to_string());
+                kept.timestamp = iso8601_now();
+                render_all_templates(&kept)?;
+                save_theme_state(&kept)?;
+                reload_all_components(&kept.mode);
+                return Ok(kept);
+            }
+        }
+    }
     let stored_style = current_state
         .as_ref()
         .map(|s| resolve_style_name(&s.style))
@@ -1570,6 +1586,91 @@ pub fn apply_preset(name: &str) -> Result<ThemeState, String> {
     apply_preset_with_mode(name, None)
 }
 
+fn current_effective_mode(state: Option<&ThemeState>) -> &'static str {
+    if let Some(s) = state {
+        if s.mode == "light" {
+            return "light";
+        }
+        if s.mode == "dark" {
+            return "dark";
+        }
+    }
+    if read_color_scheme() == "light" {
+        "light"
+    } else {
+        "dark"
+    }
+}
+
+fn resolve_fixed_mode(
+    palette: &FixedPalette,
+    requested: Option<&str>,
+    current: Option<&ThemeState>,
+) -> Result<&'static str, String> {
+    if let Some(req) = requested {
+        let clean = req.trim().to_lowercase();
+        if clean != "dark" && clean != "light" {
+            return Err(format!(
+                "Modo inválido '{}'. Debe ser 'dark' o 'light'.",
+                req
+            ));
+        }
+        if let Some(file) = palette.files.iter().find(|f| f.mode == clean) {
+            return Ok(file.mode);
+        }
+        return Err(format!(
+            "La paleta '{}' no tiene modo '{}' (disponible: {})",
+            palette.id,
+            clean,
+            palette.modes().join(", ")
+        ));
+    }
+    let current_mode = current_effective_mode(current);
+    if let Some(file) = palette.files.iter().find(|f| f.mode == current_mode) {
+        return Ok(file.mode);
+    }
+    palette
+        .files
+        .first()
+        .map(|f| f.mode)
+        .ok_or_else(|| format!("La paleta '{}' no tiene modos", palette.id))
+}
+
+pub fn apply_fixed_palette(
+    palette: &FixedPalette,
+    requested_mode: Option<&str>,
+) -> Result<ThemeState, String> {
+    let current = load_theme_state();
+    let mode = resolve_fixed_mode(palette, requested_mode, current.as_ref())?;
+    let colors = palettes::load_colors(palette, mode)?;
+    let style_name = current
+        .as_ref()
+        .map(|s| resolve_style_name(&s.style))
+        .unwrap_or_else(|| "auto".to_string());
+    let mode_override = current
+        .as_ref()
+        .map(|s| s.mode_override.clone())
+        .filter(|m| m == "dark" || m == "light" || m == "auto")
+        .unwrap_or_else(|| read_color_scheme());
+    let wallpaper_path = current.as_ref().and_then(|s| s.wallpaper_path.clone());
+
+    let new_state = ThemeState {
+        version: 1,
+        mode: mode.to_string(),
+        mode_override,
+        preset: palette.id.to_string(),
+        style: style_name,
+        wallpaper_path,
+        timestamp: iso8601_now(),
+        colors,
+    };
+
+    render_all_templates(&new_state)?;
+    save_theme_state(&new_state)?;
+    reload_all_components(&new_state.mode);
+    Ok(new_state)
+}
+
 fn apply_preset_with_mode(name: &str, mode_override: Option<&str>) -> Result<ThemeState, String> {
     let clean = name.to_lowercase().trim().to_string();
     if clean == "auto" {
@@ -1579,11 +1680,15 @@ fn apply_preset_with_mode(name: &str, mode_override: Option<&str>) -> Result<The
                 let p = PathBuf::from(wp);
                 if p.is_file() {
                     let m = mode_override.unwrap_or("smart");
-                    return apply_theme_from_wallpaper_inner(&p, m, None, None);
+                    return apply_theme_from_wallpaper_inner(&p, m, None, None, true);
                 }
             }
         }
         return Err("No hay wallpaper previo para aplicar preset auto".into());
+    }
+
+    if let Some(palette) = palettes::resolve_preset(&clean) {
+        return apply_fixed_palette(palette, mode_override);
     }
 
     let (seed_color, default_mode, scheme_type): (&str, &str, String) = match clean.as_str() {
@@ -1592,10 +1697,6 @@ fn apply_preset_with_mode(name: &str, mode_override: Option<&str>) -> Result<The
         "pastel" => ("#c8a8e0", "dark", "scheme-fruit-salad".into()),
         "solid" => ("#7c4dff", "dark", "scheme-fidelity".into()),
         "cappuccino" => ("#c6a0f6", "dark", "scheme-expressive".into()),
-        "mocha" => ("#89b4fa", "dark", "scheme-content".into()),
-        "nord" => ("#88c0d0", "dark", "scheme-neutral".into()),
-        "dracula" => ("#bd93f9", "dark", "scheme-vibrant".into()),
-        "gruvbox" => ("#fabd2f", "dark", "scheme-tonal-spot".into()),
         _ => {
             if let Some(sp) = crate::scheme::find_scheme(&clean, None) {
                 (sp.seed, sp.mode, format!("scheme-{}", sp.variant))
@@ -1750,6 +1851,46 @@ pub fn style_samples() -> Result<Vec<StyleSample>, String> {
     Ok(samples)
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct PaletteSample {
+    pub id: String,
+    pub name: String,
+    pub modes: Vec<String>,
+    pub primary: String,
+    pub secondary: String,
+    pub tertiary: String,
+    pub surface_container: String,
+}
+
+pub fn palette_samples() -> Result<Vec<PaletteSample>, String> {
+    let current = load_theme_state();
+    let current_mode = current_effective_mode(current.as_ref());
+    let mut samples = Vec::with_capacity(palettes::PALETTES.len());
+    for palette in palettes::PALETTES {
+        let mode = if palette.has_mode(current_mode) {
+            current_mode
+        } else {
+            palette
+                .files
+                .first()
+                .map(|f| f.mode)
+                .ok_or_else(|| format!("La paleta '{}' no tiene modos", palette.id))?
+        };
+        let colors = palettes::load_colors(palette, mode)?;
+        let color = |key: &str| colors.get(key).cloned().unwrap_or_default();
+        samples.push(PaletteSample {
+            id: palette.id.to_string(),
+            name: palette.name.to_string(),
+            modes: palette.modes().into_iter().map(|m| m.to_string()).collect(),
+            primary: color("primary"),
+            secondary: color("secondary"),
+            tertiary: color("tertiary"),
+            surface_container: color("surface_container"),
+        });
+    }
+    Ok(samples)
+}
+
 pub fn set_theme_style(name: &str) -> Result<ThemeState, String> {
     let clean = name.trim().to_lowercase();
     let spec = style_spec(&clean).ok_or_else(|| {
@@ -1769,7 +1910,7 @@ pub fn set_theme_style(name: &str) -> Result<ThemeState, String> {
         .filter(|p| p.is_file())
         .or_else(crate::wallpaper::load_active_wallpaper)
         .ok_or_else(|| "No hay un fondo actual para aplicar el estilo".to_string())?;
-    apply_theme_from_wallpaper_inner(&wall_path, "smart", None, Some(spec.name))
+    apply_theme_from_wallpaper_inner(&wall_path, "smart", None, Some(spec.name), false)
 }
 
 pub fn set_theme_mode(mode: &str) -> Result<ThemeState, String> {
@@ -1809,7 +1950,7 @@ pub fn set_theme_mode(mode: &str) -> Result<ThemeState, String> {
     } else if let Some(wp) = &state.wallpaper_path {
         let p = PathBuf::from(wp);
         if p.is_file() {
-            apply_theme_from_wallpaper_inner(&p, &clean, None, None)?
+            apply_theme_from_wallpaper_inner(&p, &clean, None, None, false)?
         } else {
             apply_preset_with_mode(effective_mode, Some(&clean))?
         }

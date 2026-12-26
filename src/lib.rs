@@ -4,6 +4,7 @@ pub mod hypr;
 pub mod install;
 pub mod lyrics;
 pub mod manifest;
+pub mod palettes;
 pub mod scheme;
 pub mod shell;
 pub mod stats;

@@ -236,6 +236,11 @@ enum ThemeCommands {
         #[arg(long)]
         json: bool,
     },
+    /// List fixed color palettes
+    Palettes {
+        #[arg(long)]
+        json: bool,
+    },
     /// Derive and apply theme from wallpaper image/video
     Apply {
         #[arg(short, long)]
@@ -1775,6 +1780,36 @@ fn main() {
                             println!(
                                 "{:<10} primary {} secondary {} tertiary {} surface_container {}",
                                 sample.name,
+                                sample.primary,
+                                sample.secondary,
+                                sample.tertiary,
+                                sample.surface_container
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                    std::process::exit(1);
+                }
+            },
+            ThemeCommands::Palettes { json } => match theme::palette_samples() {
+                Ok(samples) => {
+                    if json {
+                        match serde_json::to_string_pretty(&samples) {
+                            Ok(out) => println!("{}", out),
+                            Err(e) => {
+                                eprintln!("\x1b[31mError:\x1b[0m {}", e);
+                                std::process::exit(1);
+                            }
+                        }
+                    } else {
+                        for sample in samples {
+                            println!(
+                                "{:<22} {:<20} [{}] primary {} secondary {} tertiary {} surface_container {}",
+                                sample.id,
+                                sample.name,
+                                sample.modes.join(","),
                                 sample.primary,
                                 sample.secondary,
                                 sample.tertiary,
