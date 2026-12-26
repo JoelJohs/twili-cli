@@ -782,3 +782,141 @@ fn test_all_quickshell_ipc_calls_have_handler_target_and_function() {
         orphans.join("\n")
     );
 }
+
+fn theme_dark_ternary_end(content: &str, question: usize) -> usize {
+    let bytes = content.as_bytes();
+    let mut i = question + 1;
+    let mut depth = 0i32;
+    let mut stack = vec![(0i32, false)];
+    let mut last = b'?';
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if matches!(b, b'"' | b'\'' | b'`') {
+            i = skip_quoted(bytes, i);
+            last = b'"';
+            continue;
+        }
+        match b {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                if depth == 0 {
+                    return i;
+                }
+                depth -= 1;
+                stack.retain(|&(d, _)| d <= depth);
+            }
+            b'?' => stack.push((depth, false)),
+            b':' => {
+                while stack.len() > 1 && stack.last().is_some_and(|&(d, seen)| seen && d >= depth) {
+                    stack.pop();
+                }
+                if let Some((d, seen)) = stack.last_mut() {
+                    if *d == depth && !*seen {
+                        *seen = true;
+                    }
+                }
+            }
+            b',' | b';' if depth == 0 => return i,
+            b'\n' if depth == 0 && stack[0].1 => {
+                let next = bytes[i + 1..].iter().find(|c| !c.is_ascii_whitespace()).copied();
+                let continues = matches!(
+                    last,
+                    b'?' | b':' | b',' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'=' | b'<' | b'>' | b'!'
+                ) || matches!(
+                    next,
+                    Some(b'?' | b':' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'=' | b'<' | b'>')
+                );
+                if !continues {
+                    return i;
+                }
+            }
+            _ => {}
+        }
+        if !b.is_ascii_whitespace() {
+            last = b;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn theme_dark_ranges(content: &str) -> Vec<(usize, usize)> {
+    let re = regex::Regex::new(r"Theme\s*\.\s*isDark\s*\?").unwrap();
+    re.find_iter(content)
+        .map(|m| {
+            let question = m.end() - 1;
+            (question + 1, theme_dark_ternary_end(content, question))
+        })
+        .collect()
+}
+
+#[test]
+fn test_no_fixed_white_rgba_in_quickshell_qml() {
+    let qs_dir = Path::new("../twili/quickshell");
+    if !qs_dir.is_dir() {
+        eprintln!("../twili/quickshell no presente, omitiendo test de blancos fijos");
+        return;
+    }
+
+    let exceptions = [
+        ("Theme.qml", "define los tokens de color claro/oscuro"),
+        ("popups/LockScreen.qml", "elementos sobre el fondo de pantalla de bloqueo"),
+        ("SeamlessBarShape.qml", "gradiente de la forma de la barra"),
+        ("popups/wallpaper/SliceItem.qml", "borde sobre la carátula/fondo de pantalla"),
+    ];
+
+    let mut qml_files = Vec::new();
+    collect_files_by_ext(qs_dir, &["qml"], &mut qml_files);
+    assert!(!qml_files.is_empty(), "QML files must be present in ../twili/quickshell");
+
+    let white_re = regex::Regex::new(
+        r"Qt\.rgba\(\s*1(?:\.0+)?\s*,\s*1(?:\.0+)?\s*,\s*1(?:\.0+)?\s*,",
+    )
+    .unwrap();
+    let mut violations = Vec::new();
+    for path in &qml_files {
+        let rel = path
+            .strip_prefix(qs_dir)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if exceptions.iter().any(|&(name, _)| name == rel) {
+            continue;
+        }
+        let content = fs::read_to_string(path)
+            .unwrap_or_else(|e| panic!("no se pudo leer {}: {}", path.display(), e));
+        let ranges = theme_dark_ranges(&content);
+        for m in white_re.find_iter(&content) {
+            if ranges
+                .iter()
+                .any(|&(start, end)| m.start() >= start && m.start() < end)
+            {
+                continue;
+            }
+            let line = line_of(&content, m.start());
+            let line_text = content.lines().nth(line - 1).unwrap_or("").trim();
+            violations.push(format!("{}:{}: {}", rel, line, line_text));
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "Hay Qt.rgba(1, 1, 1, …) fijo fuera de Theme.isDark ? … : … (usa tokens de Theme):\n{}",
+        violations.join("\n")
+    );
+}
