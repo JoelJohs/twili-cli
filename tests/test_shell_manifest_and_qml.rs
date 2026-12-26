@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -525,4 +525,260 @@ fn test_quickshell_shell_loads_in_isolated_copy() {
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+fn collect_all_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                collect_all_files(&p, out);
+            } else if p.is_file() {
+                out.push(p);
+            }
+        }
+    }
+}
+
+fn skip_quoted(bytes: &[u8], start: usize) -> usize {
+    let quote = bytes[start];
+    let mut i = start + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == quote {
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn find_matching_brace(content: &str, open: usize) -> Option<usize> {
+    let bytes = content.as_bytes();
+    let mut i = open + 1;
+    let mut depth = 1usize;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        match bytes[i] {
+            b'"' | b'\'' | b'`' => {
+                i = skip_quoted(bytes, i);
+                continue;
+            }
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_ipc_handlers(content: &str) -> Vec<(String, BTreeSet<String>)> {
+    let bytes = content.as_bytes();
+    let target_re = regex::Regex::new(r##"target\s*:\s*"([^"]+)""##).unwrap();
+    let func_re = regex::Regex::new(r##"function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\("##).unwrap();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if matches!(bytes[i], b'"' | b'\'' | b'`') {
+            i = skip_quoted(bytes, i);
+            continue;
+        }
+        if bytes[i..].starts_with(b"IpcHandler") {
+            let before_ok = i == 0
+                || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'$');
+            let after = i + "IpcHandler".len();
+            let after_ok = after >= bytes.len()
+                || !(bytes[after].is_ascii_alphanumeric() || bytes[after] == b'_' || bytes[after] == b'$');
+            if before_ok && after_ok {
+                let mut j = after;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'{' {
+                    if let Some(end) = find_matching_brace(content, j) {
+                        let body = &content[j + 1..end];
+                        if let Some(target_cap) = target_re.captures(body) {
+                            let target = target_cap[1].to_string();
+                            let funcs: BTreeSet<String> = func_re
+                                .captures_iter(body)
+                                .map(|c| c[1].to_string())
+                                .collect();
+                            if !funcs.is_empty() {
+                                out.push((target, funcs));
+                            }
+                        }
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+struct IpcInvocation {
+    target: String,
+    function: String,
+    location: String,
+}
+
+fn line_of(content: &str, byte_idx: usize) -> usize {
+    content[..byte_idx].bytes().filter(|&b| b == b'\n').count() + 1
+}
+
+fn collect_ipc_invocations(
+    path: &Path,
+    content: &str,
+    cmd_re: &regex::Regex,
+    list_re: &regex::Regex,
+    rust_args_re: &regex::Regex,
+    out: &mut Vec<IpcInvocation>,
+) {
+    let mut push = |caps: &regex::Captures, start: usize| {
+        out.push(IpcInvocation {
+            target: caps[1].to_string(),
+            function: caps[2].to_string(),
+            location: format!("{}:{}", path.display(), line_of(content, start)),
+        });
+    };
+    for caps in cmd_re.captures_iter(content) {
+        let start = caps.get(0).unwrap().start();
+        push(&caps, start);
+    }
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("qml") => {
+            for caps in list_re.captures_iter(content) {
+                let start = caps.get(0).unwrap().start();
+                push(&caps, start);
+            }
+        }
+        Some("rs") => {
+            for caps in rust_args_re.captures_iter(content) {
+                let start = caps.get(0).unwrap().start();
+                push(&caps, start);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn test_all_quickshell_ipc_calls_have_handler_target_and_function() {
+    let qml_dir = Path::new("../twili/quickshell");
+    if !qml_dir.is_dir() {
+        eprintln!("../twili/quickshell no presente, omitiendo test de atajos IPC");
+        return;
+    }
+
+    let mut qml_files = Vec::new();
+    collect_files_by_ext(qml_dir, &["qml"], &mut qml_files);
+    assert!(!qml_files.is_empty(), "QML files must be present in ../twili/quickshell");
+
+    let mut handlers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for path in &qml_files {
+        let content = fs::read_to_string(path)
+            .unwrap_or_else(|e| panic!("no se pudo leer {}: {}", path.display(), e));
+        for (target, funcs) in extract_ipc_handlers(&content) {
+            handlers.entry(target).or_default().extend(funcs);
+        }
+    }
+    assert!(
+        !handlers.is_empty(),
+        "No se encontró ningún IpcHandler en ../twili/quickshell"
+    );
+
+    let cmd_re = regex::Regex::new(
+        r##"quickshell\s+ipc\s+call\s+([A-Za-z0-9_.-]+)\s+([A-Za-z0-9_.-]+)"##,
+    )
+    .unwrap();
+    let list_re = regex::Regex::new(
+        r##"\[\s*"quickshell"\s*,\s*"ipc"\s*,\s*"call"\s*,\s*"([^"]+)"\s*,\s*"([^"]+)""##,
+    )
+    .unwrap();
+    let rust_args_re = regex::Regex::new(
+        r##"Command::new\("quickshell"\)\s*\.args\(\s*\[\s*"ipc"\s*,\s*"call"\s*,\s*"([^"]+)"\s*,\s*"([^"]+)""##,
+    )
+    .unwrap();
+
+    let mut files = Vec::new();
+    for dir in [
+        Path::new("../twili-dots/hyprland"),
+        Path::new("src"),
+        Path::new("templates"),
+    ] {
+        if dir.is_dir() {
+            collect_all_files(dir, &mut files);
+        }
+    }
+    files.extend(qml_files.iter().cloned());
+
+    let mut invocations = Vec::new();
+    for path in &files {
+        let Ok(content) = fs::read_to_string(path) else {
+            continue;
+        };
+        collect_ipc_invocations(path, &content, &cmd_re, &list_re, &rust_args_re, &mut invocations);
+    }
+    assert!(
+        !invocations.is_empty(),
+        "No se detectó ninguna llamada a quickshell ipc call"
+    );
+
+    let mut orphans = Vec::new();
+    for inv in &invocations {
+        let has_handler = handlers
+            .get(&inv.target)
+            .is_some_and(|funcs| funcs.contains(&inv.function));
+        if !has_handler {
+            orphans.push(format!(
+                "{}: llamada huérfana 'quickshell ipc call {} {}' (ningún IpcHandler con target \"{}\" declara function {})",
+                inv.location, inv.target, inv.function, inv.target, inv.function
+            ));
+        }
+    }
+    assert!(
+        orphans.is_empty(),
+        "Hay llamadas IPC sin destino en IpcHandler:\n{}",
+        orphans.join("\n")
+    );
 }
