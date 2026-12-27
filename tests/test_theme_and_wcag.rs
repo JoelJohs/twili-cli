@@ -421,7 +421,7 @@ fn test_render_all_templates_keeps_desktop_and_sddm_lock_wallpapers_distinct() {
 }
 
 #[test]
-fn test_render_all_templates_reuses_desktop_lock_wallpaper_when_sddm_source_matches() {
+fn test_render_all_templates_copies_desktop_lock_wallpapers_when_sddm_source_matches() {
     if !ffmpeg_available() {
         eprintln!("ffmpeg no disponible, omitiendo test de render_all_templates");
         return;
@@ -451,9 +451,24 @@ fn test_render_all_templates_reuses_desktop_lock_wallpaper_when_sddm_source_matc
     twili::theme::render_all_templates(&state).expect("render_all_templates");
 
     let desktop_raw = cache_home.join("twili/lock_wallpaper.png");
+    let desktop_blur = cache_home.join("twili/lock_wallpaper_blurred.png");
+    let sddm_raw = cache_home.join("twili/sddm_wallpaper.png");
+    let sddm_blur = cache_home.join("twili/sddm_wallpaper_blurred.png");
     assert_dominant_channel(&desktop_raw, 0);
-    assert!(!cache_home.join("twili/sddm_wallpaper.png").exists());
-    assert!(!cache_home.join("twili/sddm_wallpaper_blurred.png").exists());
+    assert!(sddm_raw.is_file(), "sddm_wallpaper.png debe quedar al día");
+    assert!(sddm_blur.is_file(), "sddm_wallpaper_blurred.png debe quedar al día");
+    assert_dominant_channel(&sddm_raw, 0);
+    assert_dominant_channel(&sddm_blur, 0);
+    assert_eq!(
+        fs::read(&sddm_raw).expect("read sddm raw"),
+        fs::read(&desktop_raw).expect("read desktop raw"),
+        "el fondo nítido de SDDM debe copiar el del bloqueo"
+    );
+    assert_eq!(
+        fs::read(&sddm_blur).expect("read sddm blur"),
+        fs::read(&desktop_blur).expect("read desktop blur"),
+        "el fondo desenfocado de SDDM debe copiar el del bloqueo"
+    );
 
     let sddm_conf = fs::read_to_string(state_home.join("twili/sddm_theme.conf"))
         .expect("read sddm_theme.conf");
@@ -468,6 +483,68 @@ fn test_render_all_templates_reuses_desktop_lock_wallpaper_when_sddm_source_matc
     );
     assert_sddm_conf_has_no_absolute_paths(&sddm_conf, "fondo sddm reutilizado");
     assert!(!sddm_conf.contains("sddm_wallpaper"));
+}
+
+#[test]
+fn test_render_all_templates_updates_sddm_wallpapers_when_switching_from_own_to_shared_background() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (_config_home, state_home, cache_home) = setup_isolated_theme_env(tmp.path());
+
+    let red_src = tmp.path().join("red.png");
+    let blue_src = tmp.path().join("blue.png");
+    save_solid_png(&red_src, [230, 30, 30]);
+    save_solid_png(&blue_src, [30, 30, 230]);
+    let sddm_path_file = state_home.join("twili/sddm_wallpaper_path");
+    fs::write(&sddm_path_file, blue_src.to_string_lossy().as_bytes())
+        .expect("write own sddm wallpaper path");
+
+    let state = twili::theme::ThemeState {
+        version: 1,
+        mode: "dark".into(),
+        mode_override: "dark".into(),
+        preset: "auto".into(),
+        style: "auto".into(),
+        wallpaper_path: Some(red_src.to_string_lossy().to_string()),
+        timestamp: "2026-01-01T00:00:00Z".into(),
+        colors: sample_theme_colors(),
+    };
+    twili::theme::render_all_templates(&state).expect("render own sddm background");
+
+    let sddm_raw = cache_home.join("twili/sddm_wallpaper.png");
+    let sddm_blur = cache_home.join("twili/sddm_wallpaper_blurred.png");
+    assert_dominant_channel(&sddm_raw, 2);
+    assert_dominant_channel(&sddm_blur, 2);
+    let raw_before = fs::read(&sddm_raw).expect("read own raw");
+    let blur_before = fs::read(&sddm_blur).expect("read own blur");
+
+    fs::write(&sddm_path_file, red_src.to_string_lossy().as_bytes())
+        .expect("write shared sddm wallpaper path");
+    twili::theme::render_all_templates(&state).expect("render shared sddm background");
+
+    assert_dominant_channel(&sddm_raw, 0);
+    assert_dominant_channel(&sddm_blur, 0);
+    assert_ne!(
+        fs::read(&sddm_raw).expect("read shared raw"),
+        raw_before,
+        "sddm_wallpaper.png debe cambiar al pasar a fondo compartido"
+    );
+    assert_ne!(
+        fs::read(&sddm_blur).expect("read shared blur"),
+        blur_before,
+        "sddm_wallpaper_blurred.png debe cambiar al pasar a fondo compartido"
+    );
+    assert_eq!(
+        fs::read(&sddm_raw).expect("read shared raw"),
+        fs::read(&red_src).expect("read shared desktop source"),
+        "el archivo nítido compartido debe copiarse del bloqueo"
+    );
+    assert_eq!(
+        fs::read(&sddm_blur).expect("read shared blur"),
+        fs::read(cache_home.join("twili/lock_wallpaper_blurred.png"))
+            .expect("read shared lock blur"),
+        "el archivo desenfocado compartido debe copiarse del bloqueo"
+    );
 }
 
 #[test]

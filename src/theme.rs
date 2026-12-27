@@ -972,6 +972,20 @@ pub fn generate_blurred_lock_wallpaper(src_str: &str) -> String {
     generate_blurred_to(src_str, "lock_wallpaper_blurred.png")
 }
 
+fn copy_wallpaper_to_cache(src: &str, out_filename: &str) {
+    let src_path = Path::new(src);
+    let out_path = crate::wallpaper::get_cache_dir().join(out_filename);
+    if !src_path.is_file() || src_path == out_path.as_path() {
+        return;
+    }
+    if let Some(parent) = out_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if fs::copy(src_path, &out_path).is_ok() {
+        let _ = fs::remove_file(out_path.with_extension("src"));
+    }
+}
+
 pub fn read_sddm_wallpaper_path(state_home: &Path) -> Option<PathBuf> {
     let p = state_home.join("twili").join("sddm_wallpaper_path");
     let raw = fs::read_to_string(p).ok()?;
@@ -1289,12 +1303,12 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
                     .zip(sp.canonicalize().ok())
                     .is_some_and(|(a, b)| a == b)
         });
-        let resolved_sddm_img = if same_source {
-            raw_lock_wallpaper.clone()
+        if same_source {
+            copy_wallpaper_to_cache(&raw_lock_wallpaper, "sddm_wallpaper.png");
+            copy_wallpaper_to_cache(&lock_wallpaper, "sddm_wallpaper_blurred.png");
         } else {
-            resolve_lock_wallpaper(sp, "sddm_wallpaper.png")
-        };
-        if resolved_sddm_img != raw_lock_wallpaper {
+            let resolved_sddm_img = resolve_lock_wallpaper(sp, "sddm_wallpaper.png");
+            copy_wallpaper_to_cache(&resolved_sddm_img, "sddm_wallpaper.png");
             let _ = generate_blurred_to(&resolved_sddm_img, "sddm_wallpaper_blurred.png");
         }
         let sharp = if sddm_is_video {
