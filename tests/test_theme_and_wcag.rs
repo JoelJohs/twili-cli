@@ -1485,3 +1485,118 @@ fn test_hyprlock_preset_uses_configured_avatar_and_fallback_cases() {
         rendered
     );
 }
+
+#[test]
+fn test_apply_theme_saves_colors_before_rendering_and_wallpaper_path_last() {
+    if !ffmpeg_available() {
+        eprintln!("ffmpeg no disponible, omitiendo test del orden de guardados");
+        return;
+    }
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (_config_home, state_home, _cache_home) = setup_isolated_theme_env(tmp.path());
+    let bin = tmp.path().join("bin");
+    write_fake_system_bins(&bin);
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), old_path));
+
+    let old_img = tmp.path().join("old.png");
+    save_solid_png(&old_img, [220, 40, 40]);
+    let video = tmp.path().join("new.mp4");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-y", "-f", "lavfi", "-i", "color=c=blue:s=320x180:d=2",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+        ])
+        .arg(&video)
+        .output()
+        .expect("run ffmpeg");
+    assert!(status.status.success(), "no se pudo crear el vídeo de prueba");
+
+    let first = twili::theme::apply_theme_from_wallpaper(&old_img, "dark", None)
+        .expect("apply old wallpaper");
+    let state_file = state_home.join("twili/theme/current.json");
+    let before = fs::read_to_string(&state_file).expect("read state before");
+    let old_primary = first.colors["primary"].clone();
+
+    let video_for_thread = video.clone();
+    let handle = std::thread::spawn(move || {
+        twili::theme::apply_theme_from_wallpaper(&video_for_thread, "dark", None)
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut early_state: Option<twili::theme::ThemeState> = None;
+    while !handle.is_finished() && std::time::Instant::now() < deadline {
+        if let Ok(content) = fs::read_to_string(&state_file) {
+            if content != before {
+                early_state = Some(serde_json::from_str(&content).expect("parse early state"));
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let result = handle.join().expect("join apply thread");
+    std::env::set_var("PATH", old_path);
+    result.expect("apply video wallpaper");
+
+    let early = early_state.expect("debe guardarse la paleta antes de terminar el render");
+    assert_eq!(
+        early.wallpaper_path.as_deref(),
+        Some(old_img.to_string_lossy().as_ref()),
+        "el primer guardado debe conservar el wallpaper_path anterior"
+    );
+    assert_ne!(
+        early.colors.get("primary"),
+        Some(&old_primary),
+        "el primer guardado ya debe traer la paleta nueva"
+    );
+
+    let final_state = twili::theme::load_theme_state().expect("load final state");
+    assert_eq!(
+        final_state.wallpaper_path.as_deref(),
+        Some(video.to_string_lossy().as_ref()),
+        "el wallpaper_path nuevo debe escribirse al final"
+    );
+    assert_eq!(final_state.colors["primary"], early.colors["primary"]);
+}
+
+#[test]
+fn test_apply_theme_restores_previous_state_when_render_fails_midway() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (config_home, state_home, _cache_home) = setup_isolated_theme_env(tmp.path());
+    let bin = tmp.path().join("bin");
+    write_fake_system_bins(&bin);
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), old_path));
+
+    let img1 = tmp.path().join("red.png");
+    let img2 = tmp.path().join("blue.png");
+    save_solid_png(&img1, [220, 40, 40]);
+    save_solid_png(&img2, [40, 70, 220]);
+
+    let first = twili::theme::apply_theme_from_wallpaper(&img1, "dark", None)
+        .expect("apply first wallpaper");
+    let before = fs::read_to_string(state_home.join("twili/theme/current.json"))
+        .expect("read state before failure");
+
+    let blocker = config_home.join("hypr/colors.conf");
+    if blocker.exists() {
+        fs::remove_file(&blocker).expect("remove colors.conf");
+    }
+    fs::create_dir_all(&blocker).expect("create blocker directory");
+
+    let err = twili::theme::apply_theme_from_wallpaper(&img2, "dark", None)
+        .expect_err("el render debe fallar a medias");
+    std::env::set_var("PATH", old_path);
+    assert!(!err.is_empty());
+
+    let restored = twili::theme::load_theme_state().expect("load restored state");
+    assert_eq!(restored.mode, first.mode);
+    assert_eq!(restored.mode_override, first.mode_override);
+    assert_eq!(restored.preset, first.preset);
+    assert_eq!(restored.style, first.style);
+    assert_eq!(restored.wallpaper_path, first.wallpaper_path);
+    assert_eq!(restored.timestamp, first.timestamp);
+    assert_eq!(restored.colors, first.colors);
+    assert!(before.contains("red.png"), "el estado previo debe ser el del primer fondo");
+}

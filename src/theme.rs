@@ -1722,8 +1722,22 @@ fn apply_theme_from_wallpaper_inner(
         colors,
     };
 
-    render_all_templates(&new_state)?;
-    save_theme_state(&new_state)?;
+    let mut early_state = new_state.clone();
+    early_state.wallpaper_path = current_state
+        .as_ref()
+        .and_then(|s| s.wallpaper_path.clone());
+    save_theme_state(&early_state)?;
+
+    let render_result =
+        render_all_templates(&new_state).and_then(|()| save_theme_state(&new_state));
+    if let Err(err) = render_result {
+        if let Some(prev) = current_state.as_ref() {
+            let _ = save_theme_state(prev);
+        } else {
+            let _ = fs::remove_file(get_state_dir().join("current.json"));
+        }
+        return Err(err);
+    }
     reload_all_components(&new_state.mode);
 
     Ok(new_state)
