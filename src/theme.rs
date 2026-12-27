@@ -1294,19 +1294,15 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         } else {
             resolve_lock_wallpaper(sp, "sddm_wallpaper.png")
         };
-        let blurred = if resolved_sddm_img == raw_lock_wallpaper {
-            lock_wallpaper.clone()
-        } else {
-            generate_blurred_to(&resolved_sddm_img, "sddm_wallpaper_blurred.png")
-        };
+        if resolved_sddm_img != raw_lock_wallpaper {
+            let _ = generate_blurred_to(&resolved_sddm_img, "sddm_wallpaper_blurred.png");
+        }
         let sharp = if sddm_is_video {
             format!("background.{}", sddm_ext)
-        } else if Path::new(&resolved_sddm_img).is_file() {
-            resolved_sddm_img
         } else {
             "background.png".to_string()
         };
-        (sharp, blurred)
+        (sharp, "background_blurred.png".to_string())
     } else {
         ("background.png".to_string(), "background_blurred.png".to_string())
     };

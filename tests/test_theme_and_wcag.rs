@@ -226,6 +226,32 @@ fn ffmpeg_available() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+fn parse_theme_conf(content: &str) -> HashMap<String, String> {
+    content
+        .lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            Some((key.trim().to_string(), value.trim().to_string()))
+        })
+        .collect()
+}
+
+fn assert_sddm_conf_has_no_absolute_paths(content: &str, case: &str) {
+    for line in content.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        assert!(
+            !value.starts_with('/'),
+            "caso {case}: {key} contiene ruta absoluta: {value}"
+        );
+        assert!(
+            !value.contains("://"),
+            "caso {case}: {key} contiene ruta/URL absoluta: {value}"
+        );
+    }
+}
+
 fn setup_isolated_theme_env(
     tmp: &Path,
 ) -> (
@@ -378,8 +404,16 @@ fn test_render_all_templates_keeps_desktop_and_sddm_lock_wallpapers_distinct() {
 
     let sddm_conf = fs::read_to_string(state_home.join("twili/sddm_theme.conf"))
         .expect("read sddm_theme.conf");
-    assert!(sddm_conf.contains("sddm_wallpaper.png"));
-    assert!(sddm_conf.contains("sddm_wallpaper_blurred.png"));
+    let sddm_values = parse_theme_conf(&sddm_conf);
+    assert_eq!(
+        sddm_values.get("Background").map(String::as_str),
+        Some("background.png")
+    );
+    assert_eq!(
+        sddm_values.get("BlurredBackground").map(String::as_str),
+        Some("background_blurred.png")
+    );
+    assert_sddm_conf_has_no_absolute_paths(&sddm_conf, "fondo sddm distinto");
     let colors_conf = fs::read_to_string(config_home.join("hypr/colors.conf"))
         .expect("read hypr colors.conf");
     assert!(colors_conf.contains("lock_wallpaper_blurred.png"));
@@ -423,9 +457,73 @@ fn test_render_all_templates_reuses_desktop_lock_wallpaper_when_sddm_source_matc
 
     let sddm_conf = fs::read_to_string(state_home.join("twili/sddm_theme.conf"))
         .expect("read sddm_theme.conf");
-    assert!(sddm_conf.contains("lock_wallpaper.png"));
-    assert!(sddm_conf.contains("lock_wallpaper_blurred.png"));
+    let sddm_values = parse_theme_conf(&sddm_conf);
+    assert_eq!(
+        sddm_values.get("Background").map(String::as_str),
+        Some("background.png")
+    );
+    assert_eq!(
+        sddm_values.get("BlurredBackground").map(String::as_str),
+        Some("background_blurred.png")
+    );
+    assert_sddm_conf_has_no_absolute_paths(&sddm_conf, "fondo sddm reutilizado");
     assert!(!sddm_conf.contains("sddm_wallpaper"));
+}
+
+#[test]
+fn test_sddm_theme_conf_uses_theme_filenames_for_video_static_and_no_background() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+
+    for case in ["video", "static", "none"] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (_config_home, state_home, _cache_home) = setup_isolated_theme_env(tmp.path());
+
+        let wallpaper = match case {
+            "video" => {
+                let path = tmp.path().join("clip.mp4");
+                fs::write(&path, b"fake video").expect("write video fixture");
+                Some(path)
+            }
+            "static" => {
+                let path = tmp.path().join("still.png");
+                save_solid_png(&path, [30, 30, 230]);
+                Some(path)
+            }
+            _ => None,
+        };
+        let state = twili::theme::ThemeState {
+            version: 1,
+            mode: "dark".into(),
+            mode_override: "dark".into(),
+            preset: "auto".into(),
+            style: "auto".into(),
+            wallpaper_path: wallpaper.map(|p| p.to_string_lossy().into_owned()),
+            timestamp: "2026-01-01T00:00:00Z".into(),
+            colors: sample_theme_colors(),
+        };
+
+        twili::theme::render_all_templates(&state).expect("render_all_templates");
+        let sddm_conf = fs::read_to_string(state_home.join("twili/sddm_theme.conf"))
+            .expect("read sddm_theme.conf");
+        assert_sddm_conf_has_no_absolute_paths(&sddm_conf, case);
+
+        let values = parse_theme_conf(&sddm_conf);
+        assert_eq!(
+            values.get("BlurredBackground").map(String::as_str),
+            Some("background_blurred.png"),
+            "caso {case}: el fondo desenfocado debe ser un archivo del tema"
+        );
+        let expected_background = if case == "video" {
+            "background.mp4"
+        } else {
+            "background.png"
+        };
+        assert_eq!(
+            values.get("Background").map(String::as_str),
+            Some(expected_background),
+            "caso {case}: el fondo nítido debe ser un archivo del tema"
+        );
+    }
 }
 
 
