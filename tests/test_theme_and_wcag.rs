@@ -387,6 +387,7 @@ fn test_render_all_templates_keeps_desktop_and_sddm_lock_wallpapers_distinct() {
         preset: "auto".into(),
         style: "auto".into(),
         wallpaper_path: Some(red_src.to_string_lossy().to_string()),
+        wallpaper_luma: None,
         timestamp: "2026-01-01T00:00:00Z".into(),
         colors: sample_theme_colors(),
     };
@@ -445,6 +446,7 @@ fn test_render_all_templates_copies_desktop_lock_wallpapers_when_sddm_source_mat
         preset: "auto".into(),
         style: "auto".into(),
         wallpaper_path: Some(red_src.to_string_lossy().to_string()),
+        wallpaper_luma: None,
         timestamp: "2026-01-01T00:00:00Z".into(),
         colors: sample_theme_colors(),
     };
@@ -506,6 +508,7 @@ fn test_render_all_templates_updates_sddm_wallpapers_when_switching_from_own_to_
         preset: "auto".into(),
         style: "auto".into(),
         wallpaper_path: Some(red_src.to_string_lossy().to_string()),
+        wallpaper_luma: None,
         timestamp: "2026-01-01T00:00:00Z".into(),
         colors: sample_theme_colors(),
     };
@@ -575,6 +578,7 @@ fn test_sddm_theme_conf_uses_theme_filenames_for_video_static_and_no_background(
             preset: "auto".into(),
             style: "auto".into(),
             wallpaper_path: wallpaper.map(|p| p.to_string_lossy().into_owned()),
+            wallpaper_luma: None,
             timestamp: "2026-01-01T00:00:00Z".into(),
             colors: sample_theme_colors(),
         };
@@ -639,6 +643,7 @@ fn state_from_palette(id: &str, mode: &str) -> twili::theme::ThemeState {
         preset: palette.id.into(),
         style: "auto".into(),
         wallpaper_path: None,
+        wallpaper_luma: None,
         timestamp: "2026-01-01T00:00:00Z".into(),
         colors,
     }
@@ -828,6 +833,7 @@ fn test_theme_state_without_style_loads_as_auto() {
     }"#;
     let state: twili::theme::ThemeState = serde_json::from_str(raw).expect("legacy current.json loads");
     assert_eq!(state.style, "auto");
+    assert_eq!(state.wallpaper_luma, None);
 }
 
 fn save_solid_png(path: &Path, rgb: [u8; 3]) {
@@ -1496,6 +1502,7 @@ fn render_lock_preset_with_avatar(
         preset: "auto".into(),
         style: "auto".into(),
         wallpaper_path: None,
+        wallpaper_luma: None,
         timestamp: "2026-01-01T00:00:00Z".into(),
         colors: sample_theme_colors(),
     };
@@ -1597,14 +1604,17 @@ fn test_apply_theme_saves_colors_before_rendering_and_wallpaper_path_last() {
     let old_primary = first.colors["primary"].clone();
 
     let video_for_thread = video.clone();
+    let started = std::time::Instant::now();
     let handle = std::thread::spawn(move || {
         twili::theme::apply_theme_from_wallpaper(&video_for_thread, "dark", None)
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = started + std::time::Duration::from_secs(30);
     let mut early_state: Option<twili::theme::ThemeState> = None;
+    let mut early_at: Option<std::time::Instant> = None;
     while !handle.is_finished() && std::time::Instant::now() < deadline {
         if let Ok(content) = fs::read_to_string(&state_file) {
             if content != before {
+                early_at = Some(std::time::Instant::now());
                 early_state = Some(serde_json::from_str(&content).expect("parse early state"));
                 break;
             }
@@ -1615,6 +1625,15 @@ fn test_apply_theme_saves_colors_before_rendering_and_wallpaper_path_last() {
     std::env::set_var("PATH", old_path);
     result.expect("apply video wallpaper");
 
+    let elapsed = early_at
+        .expect("debe guardarse la paleta antes de terminar el render")
+        .duration_since(started);
+    eprintln!("colores guardados en {:?}", elapsed);
+    assert!(
+        elapsed < std::time::Duration::from_millis(500),
+        "los colores deben llegar en menos de 500 ms, tardaron {:?}",
+        elapsed
+    );
     let early = early_state.expect("debe guardarse la paleta antes de terminar el render");
     assert_eq!(
         early.wallpaper_path.as_deref(),
@@ -1626,6 +1645,10 @@ fn test_apply_theme_saves_colors_before_rendering_and_wallpaper_path_last() {
         Some(&old_primary),
         "el primer guardado ya debe traer la paleta nueva"
     );
+    assert_eq!(
+        early.wallpaper_luma, None,
+        "la luma debe ir en el segundo guardado, no retrasar los colores"
+    );
 
     let final_state = twili::theme::load_theme_state().expect("load final state");
     assert_eq!(
@@ -1634,6 +1657,83 @@ fn test_apply_theme_saves_colors_before_rendering_and_wallpaper_path_last() {
         "el wallpaper_path nuevo debe escribirse al final"
     );
     assert_eq!(final_state.colors["primary"], early.colors["primary"]);
+    let luma = final_state
+        .wallpaper_luma
+        .expect("el vídeo debe guardar wallpaper_luma en el segundo guardado");
+    assert!(
+        (luma - 0.07).abs() <= 0.03,
+        "la luma del vídeo azul debe rondar 0.07, es {}",
+        luma
+    );
+}
+
+#[test]
+fn test_wallpaper_luma_black_white_half_fixed_and_without_background() {
+    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (_config_home, state_home, _cache_home) = setup_isolated_theme_env(tmp.path());
+    let bin = tmp.path().join("bin");
+    write_fake_system_bins(&bin);
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), old_path));
+
+    let black = tmp.path().join("black.png");
+    let white = tmp.path().join("white.png");
+    let half = tmp.path().join("half.png");
+    save_solid_png(&black, [0, 0, 0]);
+    save_solid_png(&white, [255, 255, 255]);
+    let mut half_img = image::RgbaImage::new(128, 128);
+    for (x, _, px) in half_img.enumerate_pixels_mut() {
+        let v = if x < 64 { 0 } else { 255 };
+        *px = image::Rgba([v, v, v, 255]);
+    }
+    half_img.save(&half).expect("save half image");
+
+    let state_file = state_home.join("twili/theme/current.json");
+    for (wall, expected) in [(&black, 0.0), (&white, 1.0), (&half, 0.5)] {
+        twili::theme::apply_theme_from_wallpaper(wall, "dark", None)
+            .unwrap_or_else(|e| panic!("apply {}: {}", wall.display(), e));
+        let state = twili::theme::load_theme_state().expect("load state");
+        assert_eq!(
+            state.wallpaper_luma,
+            Some(expected),
+            "luma inesperada para {}",
+            wall.display()
+        );
+        let raw: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&state_file).expect("read current.json"))
+                .expect("parse current.json");
+        assert_eq!(
+            raw.get("wallpaper_luma").and_then(|v| v.as_f64()),
+            Some(expected),
+            "wallpaper_luma debe ser un número en current.json"
+        );
+    }
+
+    let palette = twili::palettes::find("catppuccin-mocha").expect("fixed palette exists");
+    let fixed = twili::theme::apply_fixed_palette(palette, Some("dark"))
+        .expect("apply fixed palette with wallpaper");
+    assert_eq!(fixed.preset, "catppuccin-mocha");
+    assert_eq!(fixed.wallpaper_luma, Some(0.5));
+
+    let kept = twili::theme::apply_theme_from_wallpaper(&black, "dark", None)
+        .expect("change wallpaper with fixed palette");
+    assert_eq!(kept.preset, "catppuccin-mocha");
+    assert_eq!(kept.wallpaper_luma, Some(0.0));
+
+    fs::remove_file(&state_file).expect("remove current.json");
+    let no_bg = twili::theme::apply_fixed_palette(palette, Some("dark"))
+        .expect("apply fixed palette without wallpaper");
+    assert_eq!(no_bg.wallpaper_path, None);
+    assert_eq!(no_bg.wallpaper_luma, None);
+    let raw = fs::read_to_string(&state_file).expect("read current.json without background");
+    assert!(
+        !raw.contains("wallpaper_luma"),
+        "sin fondo no debe escribirse wallpaper_luma: {}",
+        raw
+    );
+
+    std::env::set_var("PATH", old_path);
 }
 
 #[test]

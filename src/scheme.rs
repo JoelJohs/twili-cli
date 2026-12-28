@@ -200,6 +200,7 @@ mod tests {
             preset: "catppuccin-mocha".into(),
             style: "auto".into(),
             wallpaper_path: None,
+            wallpaper_luma: None,
             timestamp: "2026-11-17T00:00:00Z".into(),
             colors,
         };

@@ -21,6 +21,8 @@ pub struct ThemeState {
     #[serde(default = "default_style_name")]
     pub style: String,
     pub wallpaper_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallpaper_luma: Option<f64>,
     pub timestamp: String,
     pub colors: HashMap<String, String>,
 }
@@ -336,6 +338,48 @@ fn srgb_to_lin(c: f64) -> f64 {
 pub fn relative_luminance(hex: &str) -> f64 {
     let (r, g, b) = hex_to_rgb(hex);
     0.2126 * srgb_to_lin(r) + 0.7152 * srgb_to_lin(g) + 0.0722 * srgb_to_lin(b)
+}
+
+fn measure_wallpaper_luma(wall_path: &Path) -> Option<f64> {
+    if !wall_path.is_file() {
+        return None;
+    }
+    let ext = wall_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+    let source = if matches!(ext.as_str(), "mp4" | "webm" | "mkv" | "gif") {
+        let frame = extract_thumbnail_if_animated(wall_path);
+        if frame == wall_path || !frame.is_file() {
+            return None;
+        }
+        frame
+    } else {
+        let thumb = crate::wallpaper::get_thumbs_dir().join(format!(
+            "{}.webp",
+            crate::wallpaper::compute_file_id(wall_path)
+        ));
+        if thumb.is_file() {
+            thumb
+        } else {
+            wall_path.to_path_buf()
+        }
+    };
+    let img = image::open(&source).ok()?.to_rgb8();
+    if img.width() == 0 || img.height() == 0 {
+        return None;
+    }
+    let mut sum = 0.0;
+    let mut count = 0usize;
+    for p in img.pixels() {
+        sum += 0.2126 * srgb_to_lin(p[0] as f64 / 255.0)
+            + 0.7152 * srgb_to_lin(p[1] as f64 / 255.0)
+            + 0.0722 * srgb_to_lin(p[2] as f64 / 255.0);
+        count += 1;
+    }
+    let luma = (sum / count as f64).clamp(0.0, 1.0);
+    Some((luma * 100.0).round() / 100.0)
 }
 
 pub fn contrast_ratio(hex1: &str, hex2: &str) -> f64 {
@@ -1658,8 +1702,10 @@ fn apply_theme_from_wallpaper_inner(
             if palettes::find(&current.preset).is_some() {
                 let mut kept = current.clone();
                 kept.wallpaper_path = Some(wall_path.to_string_lossy().to_string());
+                kept.wallpaper_luma = None;
                 kept.timestamp = iso8601_now();
                 render_all_templates(&kept)?;
+                kept.wallpaper_luma = measure_wallpaper_luma(wall_path);
                 save_theme_state(&kept)?;
                 reload_all_components(&kept.mode);
                 return Ok(kept);
@@ -1725,13 +1771,14 @@ fn apply_theme_from_wallpaper_inner(
     }
     let new_mode_override = requested_mode_override;
 
-    let new_state = ThemeState {
+    let mut new_state = ThemeState {
         version: 1,
         mode: resolved_mode,
         mode_override: new_mode_override,
         preset: "auto".into(),
         style: style_name,
         wallpaper_path: Some(wall_path.to_string_lossy().to_string()),
+        wallpaper_luma: None,
         timestamp: now_str,
         colors,
     };
@@ -1742,8 +1789,10 @@ fn apply_theme_from_wallpaper_inner(
         .and_then(|s| s.wallpaper_path.clone());
     save_theme_state(&early_state)?;
 
-    let render_result =
-        render_all_templates(&new_state).and_then(|()| save_theme_state(&new_state));
+    let render_result = render_all_templates(&new_state).and_then(|()| {
+        new_state.wallpaper_luma = measure_wallpaper_luma(wall_path);
+        save_theme_state(&new_state)
+    });
     if let Err(err) = render_result {
         if let Some(prev) = current_state.as_ref() {
             let _ = save_theme_state(prev);
@@ -1830,18 +1879,24 @@ pub fn apply_fixed_palette(
         .unwrap_or_else(|| read_color_scheme());
     let wallpaper_path = current.as_ref().and_then(|s| s.wallpaper_path.clone());
 
-    let new_state = ThemeState {
+    let mut new_state = ThemeState {
         version: 1,
         mode: mode.to_string(),
         mode_override,
         preset: palette.id.to_string(),
         style: style_name,
         wallpaper_path,
+        wallpaper_luma: None,
         timestamp: iso8601_now(),
         colors,
     };
 
     render_all_templates(&new_state)?;
+    new_state.wallpaper_luma = new_state
+        .wallpaper_path
+        .as_deref()
+        .map(Path::new)
+        .and_then(measure_wallpaper_luma);
     save_theme_state(&new_state)?;
     reload_all_components(&new_state.mode);
     Ok(new_state)
@@ -1951,18 +2006,24 @@ pub fn apply_seed_palette(
     let wp = current.and_then(|s| s.wallpaper_path);
     let now_str = iso8601_now();
 
-    let new_state = ThemeState {
+    let mut new_state = ThemeState {
         version: 1,
         mode: resolved_mode,
         mode_override: mode_override.unwrap_or("auto").to_string(),
         preset: label.to_string(),
         style: style_name,
         wallpaper_path: wp,
+        wallpaper_luma: None,
         timestamp: now_str,
         colors,
     };
 
     render_all_templates(&new_state)?;
+    new_state.wallpaper_luma = new_state
+        .wallpaper_path
+        .as_deref()
+        .map(Path::new)
+        .and_then(measure_wallpaper_luma);
     save_theme_state(&new_state)?;
     reload_all_components(&new_state.mode);
 
@@ -2105,6 +2166,7 @@ pub fn set_theme_mode(mode: &str) -> Result<ThemeState, String> {
             preset: "auto".into(),
             style: "auto".into(),
             wallpaper_path: None,
+            wallpaper_luma: None,
             timestamp: "".into(),
             colors: HashMap::new(),
         },
