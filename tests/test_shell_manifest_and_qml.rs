@@ -1086,3 +1086,316 @@ fn test_no_fixed_white_rgba_in_quickshell_qml() {
         violations.join("\n")
     );
 }
+
+// ── 36.5 Que no vuelvan: tipografía, radios e I18n ────────────────
+
+fn twili_root() -> PathBuf {
+    // TWILI_ROOT permite apuntar a una copia temporal para la prueba de aceptación.
+    std::env::var_os("TWILI_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("../twili"))
+}
+
+fn strip_qml_comments(content: &str) -> String {
+    let bytes = content.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'/' {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    out[i] = b' ';
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i + 1] == b'*' {
+                out[i] = b' ';
+                out[i + 1] = b' ';
+                i += 2;
+                while i < bytes.len() {
+                    if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                        out[i] = b' ';
+                        out[i + 1] = b' ';
+                        i += 2;
+                        break;
+                    }
+                    if bytes[i] != b'\n' {
+                        out[i] = b' ';
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        if matches!(bytes[i], b'"' | b'\'' | b'`') {
+            i = skip_quoted(bytes, i);
+            continue;
+        }
+        i += 1;
+    }
+    String::from_utf8(out).expect("QML debe seguir siendo UTF-8 tras quitar comentarios")
+}
+
+fn enclosing_qml_block<'a>(code: &'a str, offset: usize) -> &'a str {
+    let bytes = code.as_bytes();
+    let limit = offset.min(bytes.len());
+    let mut stack = Vec::new();
+    let mut i = 0;
+    while i < limit {
+        match bytes[i] {
+            b'"' | b'\'' | b'`' => {
+                i = skip_quoted(bytes, i);
+                continue;
+            }
+            b'{' => stack.push(i),
+            b'}' => {
+                stack.pop();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    match stack.last() {
+        Some(&open) => match find_matching_brace(code, open) {
+            Some(end) => &code[open..=end],
+            None => "",
+        },
+        None => "",
+    }
+}
+
+#[test]
+fn test_sin_texto_menor_de_11_ni_radios_fijos_fuera_de_tokens() {
+    let root = twili_root();
+    if !root.is_dir() {
+        eprintln!(
+            "{} no presente, omitiendo test de tipografía y radios",
+            root.display()
+        );
+        return;
+    }
+
+    // 36.3/36.4: el bloqueo y el inicio de sesión están aprobados y no se tocan.
+    let typography_exceptions: &[(&str, &str)] = &[
+        (
+            "quickshell/popups/lock/LockContent.qml",
+            "bloqueo aprobado: 36.3 no lo toca",
+        ),
+        (
+            "sddm/twili/Main.qml",
+            "inicio de sesión aprobado: 36.3 no lo toca",
+        ),
+    ];
+    // Theme.qml define los tokens; bloqueo e inicio de sesión quedan fuera del sistema de tokens.
+    let radius_exceptions: &[(&str, &str)] = &[
+        ("quickshell/Theme.qml", "define los tokens de radio"),
+        (
+            "quickshell/popups/lock/LockContent.qml",
+            "bloqueo aprobado: 36.4 no lo toca",
+        ),
+        (
+            "sddm/twili/Main.qml",
+            "inicio de sesión aprobado: 36.4 no lo toca",
+        ),
+    ];
+
+    let mut files = Vec::new();
+    collect_files_by_ext(&root, &["qml"], &mut files);
+    files.sort();
+    assert!(!files.is_empty(), "No hay QML bajo {}", root.display());
+
+    let pixel_re = regex::Regex::new(r"font\.pixelSize\s*:").unwrap();
+    let pixel_number_re = regex::Regex::new(r"(?:^|[?:])\s*([0-9]+(?:\.[0-9]+)?)\b").unwrap();
+    let family_re = regex::Regex::new(r"font\.family\s*:\s*([^\n;]+)").unwrap();
+    let radius_re =
+        regex::Regex::new(r"\b(?:cornerRadius|radius)\s*:\s*(-?[0-9]+(?:\.[0-9]+)?)").unwrap();
+
+    let mut violations = Vec::new();
+    for path in &files {
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let content = fs::read_to_string(path)
+            .unwrap_or_else(|e| panic!("no se pudo leer {}: {}", path.display(), e));
+        let stripped = strip_qml_comments(&content);
+
+        if !typography_exceptions.iter().any(|&(name, _)| name == rel) {
+            for m in pixel_re.find_iter(&stripped) {
+                let rest = &stripped[m.end()..];
+                let expr_end = rest
+                    .find(|c| c == '\n' || c == ';' || c == '}')
+                    .unwrap_or(rest.len());
+                let expr = &rest[..expr_end];
+                let block = enclosing_qml_block(&stripped, m.start());
+                let icon_font = family_re.captures_iter(block).any(|c| {
+                    let value = &c[1];
+                    value.contains("iconFont")
+                        || value.contains("fontIcons")
+                        || value.contains("Nerd Font")
+                });
+                for caps in pixel_number_re.captures_iter(expr) {
+                    let value: f64 = caps[1].parse().expect("tamaño numérico válido");
+                    if value >= 11.0 || icon_font {
+                        continue;
+                    }
+                    let line = line_of(&stripped, m.start());
+                    let line_text = content.lines().nth(line - 1).unwrap_or("").trim();
+                    violations.push(format!(
+                        "{}:{}: texto con font.pixelSize {} < 11 (usa Theme.fs*): {}",
+                        rel, line, &caps[1], line_text
+                    ));
+                }
+            }
+        }
+
+        if !radius_exceptions.iter().any(|&(name, _)| name == rel) {
+            for caps in radius_re.captures_iter(&stripped) {
+                let value: f64 = caps[1].parse().expect("radio numérico válido");
+                // Radio 0 (sin esquinas) y barras finas de 2,5 px o menos (36.4).
+                if value <= 2.5 {
+                    continue;
+                }
+                let line = line_of(&stripped, caps.get(0).unwrap().start());
+                let line_text = content.lines().nth(line - 1).unwrap_or("").trim();
+                violations.push(format!(
+                    "{}:{}: radio fijo {} fuera de tokens (usa Theme.radiusS/M/L/cornerRadius): {}",
+                    rel, line, &caps[1], line_text
+                ));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "Hay tamaños de texto < 11 px o radios fijos fuera de tokens:\n{}",
+        violations.join("\n")
+    );
+}
+
+fn collect_i18n_section(
+    lines: &[&str],
+    range: std::ops::Range<usize>,
+    key_re: &regex::Regex,
+) -> BTreeMap<String, usize> {
+    let mut keys = BTreeMap::new();
+    for idx in range {
+        if let Some(caps) = key_re.captures(lines[idx]) {
+            keys.entry(caps[1].to_string()).or_insert(idx + 1);
+        }
+    }
+    keys
+}
+
+fn parse_i18n_keys(code: &str) -> (BTreeMap<String, usize>, BTreeMap<String, usize>) {
+    let lines: Vec<&str> = code.lines().collect();
+    let es_start = lines
+        .iter()
+        .position(|l| l.trim() == "\"es\": {")
+        .expect("I18n.qml: no se encontró la sección \"es\"");
+    let en_start = lines
+        .iter()
+        .position(|l| l.trim() == "\"en\": {")
+        .expect("I18n.qml: no se encontró la sección \"en\"");
+    let en_end = lines
+        .iter()
+        .enumerate()
+        .skip(en_start + 1)
+        .find(|(_, l)| l.trim_start().starts_with("})"))
+        .map(|(i, _)| i)
+        .expect("I18n.qml: no se encontró el cierre del diccionario");
+    let key_re = regex::Regex::new(r#"^\s*"([^"]+)"\s*:"#).unwrap();
+    (
+        collect_i18n_section(&lines, es_start + 1..en_start, &key_re),
+        collect_i18n_section(&lines, en_start + 1..en_end, &key_re),
+    )
+}
+
+fn collect_i18n_violations(root: &Path) -> Vec<String> {
+    let i18n_rel = "quickshell/I18n.qml";
+    let i18n_path = root.join(i18n_rel);
+    let content = fs::read_to_string(&i18n_path)
+        .unwrap_or_else(|e| panic!("no se pudo leer {}: {}", i18n_path.display(), e));
+    let stripped = strip_qml_comments(&content);
+    let (es, en) = parse_i18n_keys(&stripped);
+    let mut violations = Vec::new();
+
+    for (key, line) in &es {
+        if !en.contains_key(key) {
+            violations.push(format!(
+                "{}:{}: la clave \"{}\" existe en español pero falta en inglés",
+                i18n_rel, line, key
+            ));
+        }
+    }
+    for (key, line) in &en {
+        if !es.contains_key(key) {
+            violations.push(format!(
+                "{}:{}: la clave \"{}\" existe en inglés pero falta en español",
+                i18n_rel, line, key
+            ));
+        }
+    }
+
+    let mut files = Vec::new();
+    collect_files_by_ext(root, &["qml", "js"], &mut files);
+    files.sort();
+    let usage_re = regex::Regex::new(r#"I18n\s*\.\s*t\(\s*(?:"([^"]+)"|'([^']+)')\s*\)"#).unwrap();
+    for path in &files {
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let content = fs::read_to_string(path)
+            .unwrap_or_else(|e| panic!("no se pudo leer {}: {}", path.display(), e));
+        let stripped = strip_qml_comments(&content);
+        for caps in usage_re.captures_iter(&stripped) {
+            let key = caps
+                .get(1)
+                .or_else(|| caps.get(2))
+                .expect("clave capturada")
+                .as_str();
+            let missing_es = !es.contains_key(key);
+            let missing_en = !en.contains_key(key);
+            if !missing_es && !missing_en {
+                continue;
+            }
+            let line = line_of(&stripped, caps.get(0).unwrap().start());
+            let line_text = content.lines().nth(line - 1).unwrap_or("").trim();
+            let mut faltan = Vec::new();
+            if missing_es {
+                faltan.push("español");
+            }
+            if missing_en {
+                faltan.push("inglés");
+            }
+            violations.push(format!(
+                "{}:{}: I18n.t(\"{}\") no existe en {}: {}",
+                rel,
+                line,
+                key,
+                faltan.join(" y "),
+                line_text
+            ));
+        }
+    }
+    violations
+}
+
+#[test]
+fn test_i18n_claves_iguales_en_es_y_en_y_toda_clave_usada_existe() {
+    let root = twili_root();
+    if !root.is_dir() {
+        eprintln!("{} no presente, omitiendo test de I18n", root.display());
+        return;
+    }
+    let violations = collect_i18n_violations(&root);
+    assert!(
+        violations.is_empty(),
+        "Hay claves de I18n desparejadas o usadas que no existen:\n{}",
+        violations.join("\n")
+    );
+}
