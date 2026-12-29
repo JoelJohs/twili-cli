@@ -77,7 +77,7 @@ pub fn get_current_power_profile() -> String {
 fn apply_hyprland_gamer_mode(active: bool) {
     if active {
         // Ejecución atómica por socket: Modo Lua nativo (Hyprland 0.57+)
-        let lua = "hl.config({ animations = { enabled = false }, decoration = { blur = { enabled = false }, shadow = { enabled = false }, active_opacity = 1.0, inactive_opacity = 1.0 }, general = { gaps_in = 0, gaps_out = 0 } })";
+        let lua = "hl.config({ animations = { enabled = false }, decoration = { blur = { enabled = false }, shadow = { enabled = false }, active_opacity = 1.0, inactive_opacity = 1.0, rounding = 0 }, general = { gaps_in = 0, gaps_out = 0, border_size = 1 } })";
         let out = Command::new("hyprctl").args(["eval", lua]).output();
         let lua_ok = out
             .map(|o| String::from_utf8_lossy(&o.stdout).contains("ok"))
@@ -88,7 +88,7 @@ fn apply_hyprland_gamer_mode(active: bool) {
             let _ = Command::new("hyprctl")
                 .args([
                     "--batch",
-                    "keyword animations:enabled 0 ; keyword decoration:blur:enabled false ; keyword decoration:shadow:enabled false ; keyword general:gaps_in 0 ; keyword general:gaps_out 0 ; keyword decoration:active_opacity 1.0 ; keyword decoration:inactive_opacity 1.0",
+                    "keyword animations:enabled 0 ; keyword decoration:blur:enabled false ; keyword decoration:shadow:enabled false ; keyword general:gaps_in 0 ; keyword general:gaps_out 0 ; keyword decoration:active_opacity 1.0 ; keyword decoration:inactive_opacity 1.0 ; keyword decoration:rounding 0 ; keyword general:border_size 1",
                 ])
                 .status();
         }
@@ -166,21 +166,21 @@ pub fn gamer_off() -> Result<GamerState, String> {
         current_state.previous_profile.clone()
     };
 
-    // 1. Restaurar compositor y overrides
+    let new_state = GamerState {
+        active: false,
+        previous_profile: restore_profile.clone(),
+    };
+
+    // 1. Guardar antes de recargar: `gamer refresh` responde a la recarga y mira este estado
+    save_gamer_state(&new_state)?;
+
+    // 2. Restaurar compositor y overrides
     apply_hyprland_gamer_mode(false);
 
-    // 2. Restaurar perfil de energía previo
+    // 3. Restaurar perfil de energía previo
     let _ = Command::new("powerprofilesctl")
         .args(["set", &restore_profile])
         .status();
-
-    let new_state = GamerState {
-        active: false,
-        previous_profile: restore_profile,
-    };
-
-    // 3. Guardar estado restaurado atómicamente antes de evaluar pausa de mpvpaper
-    save_gamer_state(&new_state)?;
 
     // 4. Reanudar wallpaper solo si no hay ventanas abiertas ni modo gamer activo
     crate::wallpaper::set_mpvpaper_paused(crate::wallpaper::should_pause_mpvpaper());
@@ -189,6 +189,13 @@ pub fn gamer_off() -> Result<GamerState, String> {
     notify_gamer_mode(false);
 
     Ok(new_state)
+}
+
+/// Reaplica los ajustes de Hyprland tras una recarga; no hace nada si el modo está apagado.
+pub fn gamer_refresh() {
+    if is_gamer_mode_active() {
+        apply_hyprland_gamer_mode(true);
+    }
 }
 
 pub fn gamer_toggle() -> Result<GamerState, String> {

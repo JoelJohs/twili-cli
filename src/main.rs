@@ -125,6 +125,8 @@ pub enum GamerCommands {
     On,
     /// Deactivate gamer mode
     Off,
+    /// Re-apply compositor settings after a Hyprland reload (no-op when inactive)
+    Refresh,
     /// Get gamer mode status in JSON format
     Status {
         #[arg(long)]
@@ -1909,6 +1911,7 @@ fn main() {
                     std::process::exit(1);
                 }
             },
+            GamerCommands::Refresh => gamer::gamer_refresh(),
             GamerCommands::Status { json: _ } => {
                 println!("{}", gamer::gamer_status_json());
             }
