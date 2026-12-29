@@ -26,7 +26,7 @@ cargo test
 | `twili theme apply` | Genera y aplica tokens Material 3, GTK, Qt, Kitty, Hyprland, Lockscreen y SDDM |
 | `twili scheme set [-r]` | Aplica esquemas de color predefinidos (`-r` aleatorio) |
 | `twili wallpaper set [-r]` | Aplica fondo con `skwd` (`-r` aleatorio con filtro de resolución) |
-| `twili gamer {on\|off\|toggle\|status}` | Activa/desactiva modo de baja latencia |
+| `twili gamer {on\|off\|toggle\|refresh\|status}` | Activa/desactiva modo de baja latencia |
 | `twili toggle <workspace>` | Alterna workspaces especiales configurados en `twili/cli.json` |
 | `twili resizer --daemon` | Demonio de reglas dinámicas de tamaño/flotado en Hyprland |
 | `twili screenshot [-r] [-f] [-w] [--swappy] [--ocr]` | Captura pantalla/región/ventana, anotación con `swappy` u OCR con `tesseract` |
