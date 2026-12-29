@@ -85,6 +85,8 @@ fn test_minijinja_template_rendering_all_targets() {
     assert!(templates_dir.is_dir(), "templates directory must exist");
 
     let template_files = [
+        "cava/config.j2",
+        "fastfetch/config.jsonc.j2",
         "fish/colors.fish.j2",
         "gtk/colors.css.j2",
         "hyprland/colors.conf.j2",
@@ -171,6 +173,138 @@ fn test_minijinja_template_rendering_all_targets() {
             }
         }
     }
+}
+
+fn parse_fastfetch_jsonc(content: &str) -> serde_json::Value {
+    let stripped: String = content
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    serde_json::from_str(&stripped).expect("fastfetch config debe ser JSON válido")
+}
+
+#[test]
+fn test_fastfetch_and_cava_created_when_missing() {
+    let _env_lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (config_home, _state_home, _cache_home) = setup_isolated_theme_env(tmp.path());
+    let state = state_from_palette("caelestia-default", "dark");
+    let fastfetch_path = config_home.join("fastfetch/config.jsonc");
+    let cava_path = config_home.join("cava/config");
+    assert!(!fastfetch_path.exists());
+    assert!(!cava_path.exists());
+
+    twili::theme::render_all_templates(&state).expect("render_all_templates");
+
+    assert!(fastfetch_path.is_file(), "fastfetch config debe crearse si no existe");
+    assert!(cava_path.is_file(), "cava config debe crearse si no existe");
+    assert!(!config_home.join("fastfetch/config.jsonc.twili-bak").exists());
+    assert!(!config_home.join("cava/config.twili-bak").exists());
+
+    let fastfetch_raw = fs::read_to_string(&fastfetch_path).expect("read fastfetch config");
+    assert!(fastfetch_raw.contains("Twili"));
+    let fastfetch = parse_fastfetch_jsonc(&fastfetch_raw);
+    assert_eq!(fastfetch["logo"]["type"], "small");
+    assert_eq!(fastfetch["logo"]["source"], "arch");
+    assert_eq!(fastfetch["logo"]["color"]["1"], state.colors["primary"]);
+    assert_eq!(fastfetch["logo"]["color"]["2"], state.colors["primary"]);
+    let modules = fastfetch["modules"].as_array().expect("modules array");
+    let modules: Vec<&str> = modules.iter().map(|m| m.as_str().expect("module string")).collect();
+    assert_eq!(
+        modules,
+        vec!["os", "kernel", "wm", "shell", "packages", "memory", "uptime", "colors"]
+    );
+    for forbidden in ["localip", "publicip", "wifi", "host", "bios", "board", "title"] {
+        assert!(!modules.contains(&forbidden), "módulo no permitido: {forbidden}");
+    }
+
+    let cava = fs::read_to_string(&cava_path).expect("read cava config");
+    assert!(cava.contains("Twili"));
+    assert!(cava.contains("gradient = 1"), "cava:\n{cava}");
+    assert!(cava.contains(&format!("gradient_color_1 = '{}'", state.colors["primary"])));
+    assert!(cava.contains(&format!("gradient_color_2 = '{}'", state.colors["tertiary"])));
+}
+
+#[test]
+fn test_cava_uses_secondary_when_tertiary_missing() {
+    let _env_lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (config_home, _state_home, _cache_home) = setup_isolated_theme_env(tmp.path());
+    let mut state = state_from_palette("caelestia-default", "dark");
+    state.colors.remove("tertiary");
+
+    twili::theme::render_all_templates(&state).expect("render_all_templates");
+
+    let cava = fs::read_to_string(config_home.join("cava/config")).expect("read cava config");
+    assert!(cava.contains("gradient = 1"), "cava:\n{cava}");
+    assert!(cava.contains(&format!("gradient_color_1 = '{}'", state.colors["primary"])));
+    assert!(cava.contains(&format!("gradient_color_2 = '{}'", state.colors["secondary"])));
+    assert!(!cava.contains("tertiary"));
+}
+
+#[test]
+fn test_fastfetch_and_cava_foreign_files_backup_and_apply_twice() {
+    let _env_lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (config_home, _state_home, _cache_home) = setup_isolated_theme_env(tmp.path());
+    let fastfetch_path = config_home.join("fastfetch/config.jsonc");
+    let cava_path = config_home.join("cava/config");
+    fs::create_dir_all(fastfetch_path.parent().unwrap()).expect("create fastfetch dir");
+    fs::create_dir_all(cava_path.parent().unwrap()).expect("create cava dir");
+    let fastfetch_original = "{\"modules\":[\"localip\",\"publicip\"]}\n";
+    let cava_original = "[color]\ngradient = 0\ngradient_color_1 = '#111111'\ngradient_color_2 = '#222222'\n";
+    fs::write(&fastfetch_path, fastfetch_original).expect("write foreign fastfetch config");
+    fs::write(&cava_path, cava_original).expect("write foreign cava config");
+    let shader_path = config_home.join("cava/shaders/custom.frag");
+    let theme_path = config_home.join("cava/themes/custom");
+    fs::create_dir_all(shader_path.parent().unwrap()).expect("create shaders dir");
+    fs::create_dir_all(theme_path.parent().unwrap()).expect("create themes dir");
+    fs::write(&shader_path, "shader ajeno\n").expect("write shader");
+    fs::write(&theme_path, "theme ajeno\n").expect("write theme");
+
+    let dark = state_from_palette("caelestia-default", "dark");
+    twili::theme::render_all_templates(&dark).expect("render dark");
+
+    assert_eq!(
+        fs::read_to_string(config_home.join("fastfetch/config.jsonc.twili-bak")).expect("fastfetch backup"),
+        fastfetch_original
+    );
+    assert_eq!(
+        fs::read_to_string(config_home.join("cava/config.twili-bak")).expect("cava backup"),
+        cava_original
+    );
+    let fastfetch_first = fs::read_to_string(&fastfetch_path).expect("read fastfetch dark");
+    let cava_first = fs::read_to_string(&cava_path).expect("read cava dark");
+    assert!(fastfetch_first.contains("Twili"));
+    assert!(cava_first.contains("Twili"));
+    assert!(!fastfetch_first.contains("localip"));
+    assert!(cava_first.contains(&format!("gradient_color_1 = '{}'", dark.colors["primary"])));
+    assert!(cava_first.contains(&format!("gradient_color_2 = '{}'", dark.colors["tertiary"])));
+    parse_fastfetch_jsonc(&fastfetch_first);
+
+    let light = state_from_palette("caelestia-default", "light");
+    twili::theme::render_all_templates(&light).expect("render light");
+    let fastfetch_second = fs::read_to_string(&fastfetch_path).expect("read fastfetch light");
+    let cava_second = fs::read_to_string(&cava_path).expect("read cava light");
+    assert_ne!(fastfetch_first, fastfetch_second);
+    assert_ne!(cava_first, cava_second);
+    assert!(fastfetch_second.contains(&format!("\"{}\"", light.colors["primary"])));
+    parse_fastfetch_jsonc(&fastfetch_second);
+    assert!(cava_second.contains(&format!("gradient_color_1 = '{}'", light.colors["primary"])));
+    assert!(cava_second.contains(&format!("gradient_color_2 = '{}'", light.colors["tertiary"])));
+    assert_eq!(
+        fs::read_to_string(config_home.join("fastfetch/config.jsonc.twili-bak")).expect("fastfetch backup"),
+        fastfetch_original,
+        "el segundo render no debe sobrescribir el respaldo original"
+    );
+    assert_eq!(
+        fs::read_to_string(config_home.join("cava/config.twili-bak")).expect("cava backup"),
+        cava_original,
+        "el segundo render no debe sobrescribir el respaldo original"
+    );
+    assert_eq!(fs::read_to_string(&shader_path).expect("read shader"), "shader ajeno\n");
+    assert_eq!(fs::read_to_string(&theme_path).expect("read theme"), "theme ajeno\n");
 }
 
 #[test]

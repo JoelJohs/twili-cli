@@ -1280,6 +1280,8 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
         TemplateTarget { name: "kitty", rel_path: "kitty/colors.conf.j2", out_path: config_home.join("kitty/colors.conf"), embedded: None, only_if_parent_exists: false },
         TemplateTarget { name: "fish", rel_path: "fish/colors.fish.j2", out_path: config_home.join("fish/colors.fish"), embedded: None, only_if_parent_exists: false },
         TemplateTarget { name: "starship", rel_path: "starship/starship.toml.j2", out_path: config_home.join("starship.toml"), embedded: Some(include_str!("../templates/starship/starship.toml.j2")), only_if_parent_exists: false },
+        TemplateTarget { name: "fastfetch", rel_path: "fastfetch/config.jsonc.j2", out_path: config_home.join("fastfetch/config.jsonc"), embedded: Some(include_str!("../templates/fastfetch/config.jsonc.j2")), only_if_parent_exists: false },
+        TemplateTarget { name: "cava", rel_path: "cava/config.j2", out_path: config_home.join("cava/config"), embedded: Some(include_str!("../templates/cava/config.j2")), only_if_parent_exists: false },
         TemplateTarget { name: "gtk3", rel_path: "gtk/colors.css.j2", out_path: config_home.join("gtk-3.0/colors.css"), embedded: None, only_if_parent_exists: false },
         TemplateTarget { name: "gtk4", rel_path: "gtk/colors.css.j2", out_path: config_home.join("gtk-4.0/colors.css"), embedded: None, only_if_parent_exists: false },
         TemplateTarget { name: "kvantum_conf", rel_path: "kvantum/Twili.kvconfig.j2", out_path: config_home.join("Kvantum/Twili/Twili.kvconfig"), embedded: None, only_if_parent_exists: false },
@@ -1390,7 +1392,7 @@ pub fn render_all_templates(state: &ThemeState) -> Result<(), String> {
             avatar_path => avatar_path,
         }).map_err(|e| format!("Error renderizando {}: {}", t.name, e))?;
 
-        if t.name.starts_with("zen_") {
+        if t.name.starts_with("zen_") || matches!(t.name, "fastfetch" | "cava") {
             backup_if_unmanaged(&t.out_path);
         }
 
