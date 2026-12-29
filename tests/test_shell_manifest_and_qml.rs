@@ -632,6 +632,14 @@ fn test_quickshell_shell_loads_in_isolated_copy() {
     fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700))
         .expect("runtime dir must be 0700");
 
+    // ConfigService reinicia hypridle al arrancar: sin esto el test mata el de la sesión real
+    let bin = tmp.path().join("bin");
+    fs::create_dir_all(&bin).expect("create stub bin");
+    for cmd in ["pkill", "setsid"] {
+        std::os::unix::fs::symlink("/usr/bin/true", bin.join(cmd)).expect("stub command");
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+
     let shell_dir = tmp.path().join("quickshell");
     copy_dir_all(qs_dir, &shell_dir);
     fs::write(shell_dir.join("shell.qml"), QUICKSHELL_LOADER_QML)
