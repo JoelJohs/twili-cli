@@ -395,6 +395,7 @@ const QUICKSHELL_LOADER_QML: &str = r#"import QtQuick
 import QtQuick.Window
 import Quickshell
 import Quickshell.Io
+import "Calc.js" as Calc
 
 ShellRoot {
     id: root
@@ -524,10 +525,29 @@ ShellRoot {
         onTriggered: root.checkLockStyle()
     }
 
+    function checkCalc(): void {
+        var cases = {
+            "2+2": "4", "0.1+0.2": "0.3", "010+1": "11", "1.05*2": "2.1", "200*15%": "30", "7 % 3": "1",
+            "2^10": "1024", "-2^2": "-4", "sqrt(16)+pi*0": "4", "(2+3)*4": "20",
+            "2048": null, "7zip": null, "5//3": null, "2+": null, "1/0": null, "Qt.quit()": null, "firefox": null
+        };
+        for (var k in cases) {
+            var got = Calc.evaluate(k);
+            if (got !== cases[k]) root.errors.push("Calc " + k + " = " + got + " (esperado " + cases[k] + ")");
+        }
+    }
+
     Component.onCompleted: {
+        root.checkCalc();
         var files = [
             "Bar.qml",
             "Dashboard.qml",
+            "DesktopClock.qml",
+            "DesktopWaves.qml",
+            "DesktopWidgets.qml",
+            "popups/OverviewModal.qml",
+            "popups/ShelfTab.qml",
+            "popups/SwitcherModal.qml",
             "popups/Dashboard/views/AppsView.qml",
             "popups/Dashboard/views/ConfigView.qml",
             "popups/Dashboard/views/HomeView.qml",
@@ -654,6 +674,7 @@ fn test_quickshell_shell_loads_in_isolated_copy() {
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DISPLAY")
         .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+        .env("PATH", &path)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &config)
         .env("XDG_STATE_HOME", &state)
