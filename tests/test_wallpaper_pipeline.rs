@@ -18,7 +18,7 @@ fn test_wallpaper_compute_file_id_deterministic() {
 
 #[test]
 fn test_wallpaper_scan_pipeline_and_catalog_json_structure() {
-    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let _env_lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let temp_cache = tempdir().expect("tempdir for cache failed");
     let temp_walls = tempdir().expect("tempdir for wallpapers failed");
 
@@ -90,7 +90,7 @@ fn test_wallpaper_scan_pipeline_and_catalog_json_structure() {
 
 #[test]
 fn test_wallpaper_ingest_pipeline_contract() {
-    let _env_lock = ENV_LOCK.lock().expect("environment lock poisoned");
+    let _env_lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let temp_cache = tempdir().expect("tempdir for cache failed");
     let temp_raw = tempdir().expect("tempdir for raw failed");
     let temp_dest = tempdir().expect("tempdir for dest failed");
