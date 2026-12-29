@@ -1787,6 +1787,7 @@ fn apply_theme_from_wallpaper_inner(
     early_state.wallpaper_path = current_state
         .as_ref()
         .and_then(|s| s.wallpaper_path.clone());
+    early_state.wallpaper_luma = current_state.as_ref().and_then(|s| s.wallpaper_luma);
     save_theme_state(&early_state)?;
 
     let render_result = render_all_templates(&new_state).and_then(|()| {

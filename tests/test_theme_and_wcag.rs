@@ -1646,8 +1646,8 @@ fn test_apply_theme_saves_colors_before_rendering_and_wallpaper_path_last() {
         "el primer guardado ya debe traer la paleta nueva"
     );
     assert_eq!(
-        early.wallpaper_luma, None,
-        "la luma debe ir en el segundo guardado, no retrasar los colores"
+        early.wallpaper_luma, first.wallpaper_luma,
+        "el primer guardado debe conservar la luma anterior igual que el wallpaper_path"
     );
 
     let final_state = twili::theme::load_theme_state().expect("load final state");
