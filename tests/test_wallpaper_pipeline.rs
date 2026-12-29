@@ -125,3 +125,305 @@ fn test_wallpaper_ingest_pipeline_contract() {
         "Generated WebP thumbnail must exist on disk"
     );
 }
+
+// ── 40.1 mpvpaper: un solo proceso vivo por socket ───────────────
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Barrier};
+use std::time::{Duration, Instant};
+
+const FAKE_MPVPAPER_PY: &str = r#"#!/usr/bin/env python3
+import os, signal, socket, sys, time
+sock_path = None
+for arg in sys.argv[1:]:
+    for tok in arg.split():
+        if tok.startswith("input-ipc-server="):
+            sock_path = tok.split("=", 1)[1]
+pid_file = os.environ.get("FAKE_MPVPAPER_PIDFILE")
+if pid_file:
+    with open(pid_file, "a") as f:
+        f.write(str(os.getpid()) + "\n")
+if os.environ.get("FAKE_MPVPAPER_IGNORE_TERM") == "1":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+delay = float(os.environ.get("FAKE_MPVPAPER_DELAY", "0"))
+time.sleep(delay)
+if sock_path:
+    try:
+        os.unlink(sock_path)
+    except FileNotFoundError:
+        pass
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(sock_path)
+    srv.listen(8)
+    while True:
+        conn, _ = srv.accept()
+        try:
+            conn.settimeout(0.2)
+            conn.recv(4096)
+        except Exception:
+            pass
+        conn.close()
+"#;
+
+struct FakeMpvpaperEnv {
+    _runtime: tempfile::TempDir,
+    _bin: tempfile::TempDir,
+    fake_path: PathBuf,
+    pid_file: PathBuf,
+    socket: PathBuf,
+    saved: Vec<(&'static str, Option<String>)>,
+}
+
+impl FakeMpvpaperEnv {
+    fn new(delay: &str) -> Self {
+        let runtime = tempfile::tempdir().expect("runtime tempdir");
+        let bin = tempfile::tempdir().expect("bin tempdir");
+        let fake_path = bin.path().join("mpvpaper");
+        fs::write(&fake_path, FAKE_MPVPAPER_PY).expect("write fake mpvpaper");
+        fs::set_permissions(&fake_path, fs::Permissions::from_mode(0o755)).expect("chmod fake");
+        let pid_file = runtime.path().join("fake-pids.txt");
+        let socket = runtime.path().join("twili-mpvpaper.sock");
+
+        let keys = [
+            "PATH",
+            "XDG_RUNTIME_DIR",
+            "FAKE_MPVPAPER_DELAY",
+            "FAKE_MPVPAPER_PIDFILE",
+            "FAKE_MPVPAPER_IGNORE_TERM",
+        ];
+        let mut saved = Vec::new();
+        for k in keys {
+            saved.push((k, std::env::var(k).ok()));
+        }
+        let orig_path = saved[0].1.clone().unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{}", bin.path().display(), orig_path));
+        std::env::set_var("XDG_RUNTIME_DIR", runtime.path());
+        std::env::set_var("FAKE_MPVPAPER_DELAY", delay);
+        std::env::set_var("FAKE_MPVPAPER_PIDFILE", &pid_file);
+        std::env::remove_var("FAKE_MPVPAPER_IGNORE_TERM");
+
+        Self {
+            _runtime: runtime,
+            _bin: bin,
+            fake_path,
+            pid_file,
+            socket,
+            saved,
+        }
+    }
+
+    fn pids(&self) -> Vec<i32> {
+        fs::read_to_string(&self.pid_file)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.trim().parse::<i32>().ok())
+            .collect()
+    }
+
+    fn cleanup(&self) {
+        for pid in self.pids() {
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+impl Drop for FakeMpvpaperEnv {
+    fn drop(&mut self) {
+        self.cleanup();
+        for (k, v) in &self.saved {
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+}
+
+fn pid_running(pid: i32) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{}/stat", pid)) else {
+        return false;
+    };
+    let state = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.trim_start().chars().next());
+    matches!(state, Some(c) if c != 'Z' && c != 'X')
+}
+
+fn live_pids(pids: &[i32]) -> Vec<i32> {
+    pids.iter().copied().filter(|&p| pid_running(p)).collect()
+}
+
+fn wait_until(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if cond() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    cond()
+}
+
+fn fake_wall(dir: &Path, name: &str) -> PathBuf {
+    let p = dir.join(name);
+    fs::write(&p, b"fake").unwrap();
+    p
+}
+
+#[test]
+fn test_mpvpaper_socket_tarda_3s_y_queda_uno() {
+    let _env_lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = FakeMpvpaperEnv::new("3");
+    let wall = fake_wall(env._runtime.path(), "wall.png");
+
+    let start = Instant::now();
+    twili::wallpaper::apply_mpvpaper(&wall, false).expect("debe esperar al socket");
+    let elapsed = start.elapsed();
+
+    assert!(
+        elapsed >= Duration::from_millis(2800),
+        "debe esperar a que el socket acepte conexión; elapsed={:?}",
+        elapsed
+    );
+    assert!(elapsed < Duration::from_secs(10), "elapsed={:?}", elapsed);
+    assert!(env.socket.exists(), "el socket debe existir");
+    assert!(twili::wallpaper::is_mpvpaper_alive());
+    assert_eq!(live_pids(&env.pids()).len(), 1, "pids={:?}", env.pids());
+}
+
+#[test]
+fn test_mpvpaper_dos_lanzamientos_simultaneos_dejan_uno() {
+    let _env_lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = FakeMpvpaperEnv::new("0.5");
+    let wall_a = fake_wall(env._runtime.path(), "a.png");
+    let wall_b = fake_wall(env._runtime.path(), "b.png");
+
+    let barrier = Arc::new(Barrier::new(2));
+    let handles: Vec<_> = [wall_a, wall_b]
+        .into_iter()
+        .map(|wall| {
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                twili::wallpaper::apply_mpvpaper(&wall, false)
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap().expect("lanzamiento simultáneo");
+    }
+
+    let pids = env.pids();
+    assert_eq!(
+        live_pids(&pids).len(),
+        1,
+        "debe quedar un solo mpvpaper vivo; pids={:?}",
+        pids
+    );
+    assert_eq!(pids.len(), 1, "no debe lanzarse un segundo proceso");
+}
+
+#[test]
+fn test_mpvpaper_termina_huerfano_mismo_socket_y_respeta_ajenos() {
+    let _env_lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = FakeMpvpaperEnv::new("0.2");
+
+    let sock_arg = format!("input-ipc-server={}", env.socket.display());
+    let mut orphan = Command::new(&env.fake_path)
+        .args(["-o", &sock_arg, "*", "/tmp/old.png"])
+        .env("FAKE_MPVPAPER_DELAY", "60")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn orphan");
+    let orphan_pid = orphan.id() as i32;
+    assert!(wait_until(Duration::from_secs(3), || {
+        env.pids().contains(&orphan_pid)
+    }));
+
+    let other_sock = format!("input-ipc-server={}", env._runtime.path().join("otro.sock").display());
+    let mut foreign_mpv = Command::new(&env.fake_path)
+        .args(["-o", &other_sock, "*", "/tmp/other.png"])
+        .env("FAKE_MPVPAPER_DELAY", "60")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn foreign mpvpaper");
+    let foreign_mpv_pid = foreign_mpv.id() as i32;
+    assert!(wait_until(Duration::from_secs(3), || {
+        env.pids().contains(&foreign_mpv_pid)
+    }));
+
+    let mut foreign_other = Command::new("python3")
+        .args([
+            "-c",
+            "import time; time.sleep(60)",
+            &env.socket.to_string_lossy(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn foreign process");
+    let foreign_other_pid = foreign_other.id() as i32;
+
+    let wall = fake_wall(env._runtime.path(), "new.png");
+    twili::wallpaper::apply_mpvpaper(&wall, false).expect("lanzar mpvpaper nuevo");
+
+    assert!(
+        wait_until(Duration::from_secs(2), || !pid_running(orphan_pid)),
+        "el huérfano del mismo socket debe terminar"
+    );
+    assert!(orphan.try_wait().unwrap().is_some(), "huérfano reapeado");
+    assert!(
+        pid_running(foreign_mpv_pid),
+        "otro mpvpaper con otro socket debe sobrevivir"
+    );
+    assert!(
+        pid_running(foreign_other_pid),
+        "un proceso ajeno con el socket como argumento debe sobrevivir"
+    );
+
+    let live = live_pids(&env.pids());
+    assert_eq!(
+        live.len(),
+        2,
+        "deben quedar el mpvpaper nuevo y el ajeno: {:?}",
+        live
+    );
+    assert!(live.iter().any(|&p| p != foreign_mpv_pid), "falta el nuevo");
+    assert!(twili::wallpaper::is_mpvpaper_alive());
+
+    unsafe {
+        libc::kill(foreign_mpv_pid, libc::SIGKILL);
+        libc::kill(foreign_other_pid, libc::SIGKILL);
+    }
+    let _ = foreign_mpv.wait();
+    let _ = foreign_other.wait();
+}
+
+#[test]
+fn test_mpvpaper_sin_socket_en_10s_lo_termina_y_devuelve_error() {
+    let _env_lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = FakeMpvpaperEnv::new("60");
+    let wall = fake_wall(env._runtime.path(), "wall.png");
+
+    let start = Instant::now();
+    let result = twili::wallpaper::apply_mpvpaper(&wall, false);
+    let elapsed = start.elapsed();
+
+    assert!(result.is_err(), "debe devolver error si no hay socket");
+    assert!(
+        elapsed >= Duration::from_secs(9) && elapsed < Duration::from_secs(12),
+        "debe esperar ~10 s; elapsed={:?}",
+        elapsed
+    );
+    let pids = env.pids();
+    assert_eq!(live_pids(&pids).len(), 0, "no debe quedar proceso suelto: {:?}", pids);
+}

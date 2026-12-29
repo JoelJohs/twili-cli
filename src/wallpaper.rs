@@ -3,12 +3,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::fs;
+use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -546,8 +549,176 @@ pub fn is_mpvpaper_alive() -> bool {
     send_mpv_ipc(&serde_json::json!({ "command": ["get_property", "pid"] })).is_ok()
 }
 
-pub fn spawn_mpvpaper(path: &Path, start_paused: bool) -> Result<(), String> {
+struct MpvpaperLockGuard {
+    _file: File,
+}
+
+impl Drop for MpvpaperLockGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::flock(self._file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+fn acquire_mpvpaper_lock() -> Option<MpvpaperLockGuard> {
+    let lock_path = mpvpaper_socket_path().with_extension("lock");
+    if let Some(p) = lock_path.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .ok()?;
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+    if rc == 0 {
+        Some(MpvpaperLockGuard { _file: file })
+    } else {
+        None
+    }
+}
+
+fn process_running(pid: i32) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{}/stat", pid)) else {
+        return false;
+    };
+    let state = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.trim_start().chars().next());
+    matches!(state, Some(c) if c != 'Z' && c != 'X')
+}
+
+fn argument_matches_socket(arg: &str, sock: &str) -> bool {
+    arg.match_indices(sock).any(|(idx, _)| {
+        let before = arg[..idx].chars().last();
+        let after = arg[idx + sock.len()..].chars().next();
+        before.is_none_or(|c| c == '=' || c.is_whitespace())
+            && after.is_none_or(|c| c.is_whitespace())
+    })
+}
+
+fn is_mpvpaper_process(pid: i32, args: &[String]) -> bool {
+    let comm = fs::read_to_string(format!("/proc/{}/comm", pid)).unwrap_or_default();
+    if comm.trim() == "mpvpaper" {
+        return true;
+    }
+    let basename = |s: &str| -> String {
+        Path::new(s)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    if args.first().is_some_and(|a| basename(a) == "mpvpaper") {
+        return true;
+    }
+    // Shebang scripts: argv = [intérprete, /ruta/mpvpaper, ...]
+    args.len() > 1 && basename(&args[1]) == "mpvpaper"
+}
+
+fn terminate_stale_mpvpaper(sock: &Path) {
+    let sock_str = sock.to_string_lossy();
+    let uid = unsafe { libc::getuid() };
+    let self_pid = std::process::id() as i32;
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else {
+            continue;
+        };
+        if pid == self_pid {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.uid() != uid {
+            continue;
+        }
+        let Ok(raw_cmdline) = fs::read(format!("/proc/{}/cmdline", pid)) else {
+            continue;
+        };
+        let args: Vec<String> = raw_cmdline
+            .split(|&b| b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect();
+        if args.is_empty()
+            || !is_mpvpaper_process(pid, &args)
+            || !args.iter().any(|a| argument_matches_socket(a, &sock_str))
+        {
+            continue;
+        }
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+        let deadline = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < deadline && process_running(pid) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if process_running(pid) {
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < deadline && process_running(pid) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+fn wait_for_socket(child: &mut Child, sock: &Path) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let _ = fs::remove_file(sock);
+                return Err(format!("mpvpaper terminó antes de abrir el socket ({})", status));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = fs::remove_file(sock);
+                return Err(format!("No se pudo comprobar mpvpaper: {}", e));
+            }
+        }
+        if UnixStream::connect(sock).is_ok() {
+            if let Ok(None) = child.try_wait() {
+                return Ok(());
+            }
+            let _ = fs::remove_file(sock);
+            return Err("mpvpaper terminó al abrir el socket".into());
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(sock);
+            return Err(format!(
+                "mpvpaper no abrió el socket {} en 10 s",
+                sock.display()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn apply_or_spawn_mpvpaper(path: &Path, start_paused: bool) -> Result<(), String> {
+    let load_cmd = serde_json::json!({
+        "command": ["loadfile", path.to_string_lossy(), "replace"]
+    });
+    if send_mpv_ipc(&load_cmd).is_ok() {
+        let _ = set_mpvpaper_paused(start_paused);
+        return Ok(());
+    }
+
     let sock = mpvpaper_socket_path();
+    terminate_stale_mpvpaper(&sock);
     if sock.exists() {
         let _ = fs::remove_file(&sock);
     }
@@ -566,29 +737,22 @@ pub fn spawn_mpvpaper(path: &Path, start_paused: bool) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Error al lanzar mpvpaper: {}", e))?;
+    wait_for_socket(&mut child, &sock)?;
     // Reap child on exit so long-running daemons (twili guard) never leave <defunct> zombies
     std::thread::spawn(move || {
         let _ = child.wait();
     });
-
-    for _ in 0..20 {
-        if sock.exists() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
     Ok(())
 }
 
+pub fn spawn_mpvpaper(path: &Path, start_paused: bool) -> Result<(), String> {
+    let _lock = acquire_mpvpaper_lock().ok_or_else(|| "No se pudo tomar el candado de mpvpaper".to_string())?;
+    apply_or_spawn_mpvpaper(path, start_paused)
+}
+
 pub fn apply_mpvpaper(path: &Path, start_paused: bool) -> Result<(), String> {
-    let load_cmd = serde_json::json!({
-        "command": ["loadfile", path.to_string_lossy(), "replace"]
-    });
-    if send_mpv_ipc(&load_cmd).is_ok() {
-        let _ = set_mpvpaper_paused(start_paused);
-        return Ok(());
-    }
-    spawn_mpvpaper(path, start_paused)
+    let _lock = acquire_mpvpaper_lock().ok_or_else(|| "No se pudo tomar el candado de mpvpaper".to_string())?;
+    apply_or_spawn_mpvpaper(path, start_paused)
 }
 
 pub fn restore_active_wallpaper(start_paused: bool) -> Result<PathBuf, String> {
