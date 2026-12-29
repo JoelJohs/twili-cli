@@ -1583,3 +1583,82 @@ fn test_panel_window_no_centra_tarjeta_en_pantalla_salvo_bloqueo() {
         violations.join("\n")
     );
 }
+
+// ── 42.6 Hyprland --verify-config sobre copia aislada ─────────────
+
+#[test]
+fn test_hyprland_verify_config_en_copia_aislada() {
+    let hypr_dots = std::env::var_os("TWILI_DOTS_ROOT")
+        .map(|r| PathBuf::from(r).join("hyprland"))
+        .unwrap_or_else(|| PathBuf::from("../twili-dots/hyprland"));
+    if !hypr_dots.is_dir() {
+        eprintln!("{} no presente, omitiendo test de Hyprland", hypr_dots.display());
+        return;
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let config_home = home.join(".config");
+    let state_home = tmp.path().join("state");
+    let cache_home = tmp.path().join("cache");
+    let runtime = tmp.path().join("runtime");
+    for dir in [&home, &config_home, &state_home, &cache_home, &runtime] {
+        fs::create_dir_all(dir).expect("create isolated dir");
+    }
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700))
+        .expect("runtime dir must be 0700");
+
+    let hypr_copy = config_home.join("hypr");
+    copy_dir_all(&hypr_dots, &hypr_copy);
+
+    let palette = twili::palettes::find("caelestia-default").expect("palette exists");
+    let colors = twili::palettes::load_colors(palette, "dark").expect("palette colors");
+    let template = fs::read_to_string("templates/hyprland/generated.lua.j2")
+        .expect("read generated.lua.j2");
+    let generated = minijinja::Environment::new()
+        .render_str(
+            &template,
+            minijinja::context! {
+                mode => "dark",
+                colors => colors,
+            },
+        )
+        .expect("render generated.lua");
+    fs::create_dir_all(hypr_copy.join("scheme")).expect("create scheme dir");
+    fs::write(hypr_copy.join("scheme/generated.lua"), generated)
+        .expect("write generated.lua");
+
+    let out = match Command::new("Hyprland")
+        .arg("--verify-config")
+        .arg("-c")
+        .arg(hypr_copy.join("hyprland.lua"))
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY")
+        .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_STATE_HOME", &state_home)
+        .env("XDG_CACHE_HOME", &cache_home)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .output()
+    {
+        Ok(out) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("Hyprland no está instalado, omitiendo test de --verify-config");
+            return;
+        }
+        Err(e) => panic!("no se pudo ejecutar Hyprland --verify-config: {}", e),
+    };
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let combined = format!("{}{}", stdout, stderr);
+    let trimmed = combined.trim_end();
+    let last_line = trimmed.lines().last().unwrap_or("").trim_end();
+    assert!(
+        out.status.success() && last_line.ends_with("config ok"),
+        "Hyprland --verify-config falló ({}):\n{}",
+        out.status,
+        trimmed
+    );
+}
