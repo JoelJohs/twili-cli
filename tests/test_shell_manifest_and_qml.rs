@@ -1399,3 +1399,187 @@ fn test_i18n_claves_iguales_en_es_y_en_y_toda_clave_usada_existe() {
         violations.join("\n")
     );
 }
+
+// ── 39.8 Que nada vuelva a flotar ────────────────────────────────
+
+#[derive(Clone, Copy)]
+struct QmlObjectChild {
+    open: usize,
+    close: usize,
+}
+
+fn qml_object_name_before(code: &str, brace: usize) -> Option<&str> {
+    let bytes = code.as_bytes();
+    let mut start = brace;
+    while start > 0 && bytes[start - 1].is_ascii_whitespace() {
+        start -= 1;
+    }
+    let end = start;
+    while start > 0 {
+        let c = bytes[start - 1];
+        if c.is_ascii_alphanumeric() || c == b'_' || c == b'.' {
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    if start == end {
+        return None;
+    }
+    let token = &code[start..end];
+    if token.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        Some(token)
+    } else {
+        None
+    }
+}
+
+fn qml_direct_object_children(code: &str, open: usize, close: usize) -> Vec<QmlObjectChild> {
+    let bytes = code.as_bytes();
+    let mut children = Vec::new();
+    let mut i = open + 1;
+    while i < close {
+        match bytes[i] {
+            b'"' | b'\'' | b'`' => i = skip_quoted(bytes, i),
+            b'{' => {
+                let end = find_matching_brace(code, i).unwrap_or(close).min(close);
+                if qml_object_name_before(code, i).is_some() {
+                    children.push(QmlObjectChild { open: i, close: end });
+                }
+                i = end + 1;
+            }
+            _ => i += 1,
+        }
+    }
+    children
+}
+
+fn qml_own_ranges(code: &str, open: usize, close: usize) -> Vec<(usize, usize)> {
+    let children = qml_direct_object_children(code, open, close);
+    let mut ranges = Vec::new();
+    let mut cursor = open + 1;
+    for child in children {
+        if cursor < child.open {
+            ranges.push((cursor, child.open));
+        }
+        cursor = child.close + 1;
+    }
+    if cursor < close {
+        ranges.push((cursor, close));
+    }
+    ranges
+}
+
+fn qml_range_has_match(code: &str, open: usize, close: usize, re: &regex::Regex) -> Option<usize> {
+    for (start, end) in qml_own_ranges(code, open, close) {
+        if let Some(m) = re.find(&code[start..end]) {
+            return Some(start + m.start());
+        }
+    }
+    None
+}
+
+fn qml_is_fullscreen(code: &str, open: usize, close: usize) -> bool {
+    let fill_re = regex::Regex::new(r"(?:\banchors\s*\.\s*fill|\bfill)\s*:\s*parent\b").unwrap();
+    if qml_range_has_match(code, open, close, &fill_re).is_some() {
+        return true;
+    }
+    let edge_re = regex::Regex::new(r"\b(top|bottom|left|right)\s*:\s*true\b").unwrap();
+    let mut edges = [false; 4];
+    for (start, end) in qml_own_ranges(code, open, close) {
+        for caps in edge_re.captures_iter(&code[start..end]) {
+            let idx = match &caps[1] {
+                "top" => 0,
+                "bottom" => 1,
+                "left" => 2,
+                "right" => 3,
+                _ => continue,
+            };
+            edges[idx] = true;
+        }
+    }
+    edges.iter().all(|&seen| seen)
+}
+
+fn collect_centered_panel_violations(
+    code: &str,
+    rel: &str,
+    open: usize,
+    close: usize,
+    center_re: &regex::Regex,
+    violations: &mut Vec<String>,
+) {
+    for child in qml_direct_object_children(code, open, close) {
+        if let Some(pos) = qml_range_has_match(code, child.open, child.close, center_re) {
+            let line = line_of(code, pos);
+            let line_text = code.lines().nth(line - 1).unwrap_or("").trim();
+            violations.push(format!(
+                "{rel}:{line}: PanelWindow centra su tarjeta en la pantalla: {line_text}"
+            ));
+        }
+        if qml_is_fullscreen(code, child.open, child.close) {
+            collect_centered_panel_violations(code, rel, child.open, child.close, center_re, violations);
+        }
+    }
+}
+
+fn collect_centered_panel_violations_in_dir(root: &Path) -> Vec<String> {
+    let qs_dir = root.join("quickshell");
+    if !qs_dir.is_dir() {
+        return Vec::new();
+    }
+    let mut files = Vec::new();
+    collect_files_by_ext(&qs_dir, &["qml"], &mut files);
+    files.sort();
+    let panel_re = regex::Regex::new(r"\bPanelWindow\s*\{").unwrap();
+    let center_re = regex::Regex::new(r"(?:anchors\s*\.\s*)?\bcenterIn\s*:\s*parent\b").unwrap();
+    let mut violations = Vec::new();
+    for path in &files {
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "quickshell/popups/LockScreen.qml" || rel.starts_with("quickshell/popups/lock/") {
+            continue;
+        }
+        let content = fs::read_to_string(path)
+            .unwrap_or_else(|e| panic!("no se pudo leer {}: {}", path.display(), e));
+        let stripped = strip_qml_comments(&content);
+        for m in panel_re.find_iter(&stripped) {
+            let open = m.end() - 1;
+            let Some(close) = find_matching_brace(&stripped, open) else {
+                continue;
+            };
+            if qml_is_fullscreen(&stripped, open, close) {
+                collect_centered_panel_violations(
+                    &stripped,
+                    &rel,
+                    open,
+                    close,
+                    &center_re,
+                    &mut violations,
+                );
+            }
+        }
+    }
+    violations
+}
+
+#[test]
+fn test_panel_window_no_centra_tarjeta_en_pantalla_salvo_bloqueo() {
+    let root = twili_root();
+    if !root.join("quickshell").is_dir() {
+        eprintln!(
+            "{} no presente, omitiendo test de PanelWindow centradas",
+            root.display()
+        );
+        return;
+    }
+    let violations = collect_centered_panel_violations_in_dir(&root);
+    assert!(
+        violations.is_empty(),
+        "Hay PanelWindow que centran su tarjeta en la pantalla (excepción: bloqueo):\n{}",
+        violations.join("\n")
+    );
+}
