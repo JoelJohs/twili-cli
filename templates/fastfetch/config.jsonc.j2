@@ -9,14 +9,18 @@
       "2": "{{ colors.primary }}"
     }
   },
+  "display": {
+    "separator": "  ",
+    "color": { "keys": "{{ colors.primary }}" }
+  },
   "modules": [
-    "os",
-    "kernel",
-    "wm",
-    "shell",
-    "packages",
-    "memory",
-    "uptime",
-    "colors"
+    { "type": "os", "key": "󰣇 sistema ", "format": "{name}" },
+    { "type": "kernel", "key": "󰌽 kernel  ", "format": "{release}" },
+    { "type": "wm", "key": "󱂬 ventanas", "format": "{pretty-name} {version}" },
+    { "type": "shell", "key": "󰆍 shell   ", "format": "{pretty-name} {version}" },
+    { "type": "packages", "key": "󰏖 paquetes", "format": "{all}" },
+    { "type": "memory", "key": "󰍛 memoria ", "format": "{used} / {total}" },
+    { "type": "uptime", "key": "󰅐 activo  " },
+    { "type": "colors", "symbol": "circle" }
   ]
 }

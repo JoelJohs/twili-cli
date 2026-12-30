@@ -209,8 +209,9 @@ fn test_fastfetch_and_cava_created_when_missing() {
     assert_eq!(fastfetch["logo"]["source"], "arch");
     assert_eq!(fastfetch["logo"]["color"]["1"], state.colors["primary"]);
     assert_eq!(fastfetch["logo"]["color"]["2"], state.colors["primary"]);
+    assert_eq!(fastfetch["display"]["color"]["keys"], state.colors["primary"]);
     let modules = fastfetch["modules"].as_array().expect("modules array");
-    let modules: Vec<&str> = modules.iter().map(|m| m.as_str().expect("module string")).collect();
+    let modules: Vec<&str> = modules.iter().map(|m| m["type"].as_str().expect("module type")).collect();
     assert_eq!(
         modules,
         vec!["os", "kernel", "wm", "shell", "packages", "memory", "uptime", "colors"]
