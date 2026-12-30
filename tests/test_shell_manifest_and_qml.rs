@@ -537,8 +537,25 @@ ShellRoot {
         }
     }
 
+    // Every glass level must look different on any wallpaper and never go below the readable minimum
+    function checkGlass(): void {
+        var lumas = [-1, 0, 0.12, 0.3, 0.6, 1];
+        for (var l of lumas) {
+            Theme.wallpaperLuma = l;
+            var last = 1.01;
+            for (var level of [1.0, 0.8, 0.65, 0.45]) {
+                Theme.shellLiquidEnabled = level < 1;
+                Theme.shellLiquidOpacity = level;
+                var got = Theme.effectiveShellOpacity;
+                if (!(got < last && got >= Theme.minShellOpacity && got >= 0.45)) root.errors.push("cristal luma " + l + " nivel " + level + " = " + got);
+                last = got;
+            }
+        }
+    }
+
     Component.onCompleted: {
         root.checkCalc();
+        root.checkGlass();
         var files = [
             "Bar.qml",
             "Dashboard.qml",
