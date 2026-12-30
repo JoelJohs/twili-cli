@@ -1,10 +1,10 @@
-/* Twili Liquid Crystal Theme — Zen Browser (Hyprland compositor blur, zero CSS blur)
- * Live GTK system colors + 80%/84% depth separation + 1px specular crystal rim.
+/* Twili Liquid Crystal Theme — Zen Browser (solid; window transparency is set by Hyprland from Twili settings)
+ * Live GTK system colors + 1px specular crystal rim.
  * Override at ~/.config/twili/templates/zen/userChrome.css.j2 */
 :root {
   --twili-surface: -moz-dialog;
-  --twili-surface-glass: color-mix(in srgb, -moz-dialog 70%, transparent);
-  --twili-surface-chrome: color-mix(in srgb, -moz-dialog 75%, transparent);
+  --twili-surface-glass: -moz-dialog;
+  --twili-surface-chrome: -moz-dialog;
   --twili-surface-elevated: color-mix(in srgb, -moz-dialog 94%, CanvasText);
   --twili-border: color-mix(in srgb, -moz-dialog 82%, CanvasText);
   --twili-specular: color-mix(in srgb, white 16%, transparent);
